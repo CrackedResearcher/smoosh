@@ -2,7 +2,7 @@
 
 # Smoosh
 
-I wanted a tiling window manager for my Mac that felt nice to use. Most of them feel like filling in a spreadsheet. So in this one, windows are magnets wrapped in jelly.
+**The tiling manager the Mac should have had built in.**
 
 Drag a window near another one and the glass reaches out for it. Get close enough and they snap together with a little thunk. Pull hard and they come apart again. Shake the whole thing and every window flies back to where it was.
 
