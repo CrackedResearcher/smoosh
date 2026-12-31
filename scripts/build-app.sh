@@ -17,12 +17,15 @@ cat > $APP/Contents/Info.plist <<'P'
 <key>CFBundleExecutable</key><string>Smoosh</string>
 <key>CFBundleIconFile</key><string>Smoosh</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 P
+# Debug info holds full folder paths from this Mac.
+strip -S -x $APP/Contents/MacOS/Smoosh 2>/dev/null
+if grep -qa "$HOME" $APP/Contents/MacOS/Smoosh; then echo "error: the app still contains $HOME" >&2; exit 1; fi
 codesign --force --sign - $APP
-ditto -c -k --keepParent $APP dist/Smoosh.zip
+ditto -c -k --norsrc --keepParent $APP dist/Smoosh.zip
 echo "Built $APP and dist/Smoosh.zip"

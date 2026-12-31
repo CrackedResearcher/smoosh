@@ -85,11 +85,11 @@ final class LiveDesktop: Desktop {
     func setBounds(_ r: CGRect, of id: WindowID) { mover(for: id)?.move(to: r) }
     func area(for r: CGRect) -> CGRect { flip(screen(for: r).visibleFrame).insetBy(dx: 6, dy: 6) }
 
-    func isGone(_ id: WindowID, othersVisible: Bool) -> Bool {
+    func isGone(_ id: WindowID, frameVisible: Bool) -> Bool {
         guard let info = WindowInfo.one(id) else { movers[id] = nil; return true }
         if info.onScreen { return false }
-        // Off screen while its neighbours are visible: closed but kept alive, minimised, full screen or moved to another Space.
-        if othersVisible { return true }
+        // Off screen while the frame is visible: closed but kept alive, minimised, full screen or moved to another Space.
+        if frameVisible { return true }
         return NSRunningApplication(processIdentifier: info.pid)?.isHidden == true || mover(for: id)?.isMinimized == true
     }
 
@@ -99,20 +99,21 @@ final class LiveDesktop: Desktop {
     }
 
     func canTile(_ id: WindowID) -> Bool {
-        guard let e = mover(for: id)?.element, isSettable(kAXPositionAttribute, e) else { return false }
+        guard let e = mover(for: id)?.element, isSettable(kAXPositionAttribute, e) == true else { return false }
         // Fixed-size app windows are welcome; dialogs and palettes are not.
         var v: CFTypeRef?
         AXUIElementCopyAttributeValue(e, kAXSubroleAttribute as CFString, &v)
-        return isSettable(kAXSizeAttribute, e) || v as? String == kAXStandardWindowSubrole
+        return isSettable(kAXSizeAttribute, e) == true || v as? String == kAXStandardWindowSubrole
     }
 
-    private func isSettable(_ attribute: String, _ e: AXUIElement) -> Bool {
+    /// Nil when the app did not answer, which is not the same as no.
+    private func isSettable(_ attribute: String, _ e: AXUIElement) -> Bool? {
         var ok: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(e, attribute as CFString, &ok) == .success && ok.boolValue
+        return AXUIElementIsAttributeSettable(e, attribute as CFString, &ok) == .success ? ok.boolValue : nil
     }
 
     func fixedSize(of id: WindowID) -> CGSize? {
-        guard let e = mover(for: id)?.element, !isSettable(kAXSizeAttribute, e) else { return nil }
+        guard let e = mover(for: id)?.element, isSettable(kAXSizeAttribute, e) == false else { return nil }
         return bounds(of: id)?.size
     }
 
@@ -157,7 +158,9 @@ final class LiveDesktop: Desktop {
     }
 
     func candidates() -> [Candidate] {
-        ordinary().prefix(16).filter { canTile($0.id) }.compactMap { w in
+        var usable: [WindowInfo] = []
+        for w in ordinary() where usable.count < 10 && canTile(w.id) { usable.append(w) }
+        return usable.compactMap { w in
             guard let app = NSRunningApplication(processIdentifier: w.pid), let icon = app.icon else { return nil }
             return Candidate(id: w.id, name: app.localizedName ?? "Window", icon: icon)
         }

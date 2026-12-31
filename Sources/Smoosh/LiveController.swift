@@ -139,11 +139,17 @@ final class LiveController: NSObject {
         event.location = CGPoint(x: event.location.x + o.dx, y: event.location.y + o.dy)
     }
 
+    /// Behind the lock screen or on a sleeping display every window can look gone.
+    private var isScreenAway: Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool == true || CGDisplayIsAsleep(CGMainDisplayID()) != 0
+    }
+
     private func housekeeping() {
-        guard dragging == nil, !onGlass, !stage.engine.ids.isEmpty else { return }
+        guard dragging == nil, !onGlass, !stage.engine.ids.isEmpty, !isScreenAway else { missing = []; return }
         let visible = stage.isShowing
         // Seen missing twice in a row, because windows blink out briefly while Spaces slide.
-        let gone = Set(stage.engine.ids.filter { desktop.isGone($0, othersVisible: visible) })
+        let gone = Set(stage.engine.ids.filter { desktop.isGone($0, frameVisible: visible || stage.glass.isVisible && stage.glass.isOnActiveSpace) })
         for id in gone.intersection(missing) { stage.remove(id, sendHome: false) }
         missing = gone
         guard visible else { return }

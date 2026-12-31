@@ -188,13 +188,20 @@ final class Stage: NSObject {
     var isShowing: Bool { engine.arrangement == nil || desktop.isShowing(engine.ids) }
 
     func add(_ id: WindowID) {
-        // One frame at a time: starting one on another Space lets go of the old one.
-        if !isShowing { engine.abandon() }
+        leaveOtherSpace()
         engine.add(id)
         glass.show(engine.tick(0))
         arrange(front: id)
         wake()
         if engine.tree?.ids.count == 1 { offerMore() }
+    }
+
+    /// One frame at a time: starting one on another Space lets go of the old one.
+    private func leaveOtherSpace() {
+        guard !isShowing else { return }
+        engine.abandon()
+        // A window stays on its Space until it is ordered out.
+        glass.orderOut(nil)
     }
 
     private func offerMore() {
@@ -205,7 +212,7 @@ final class Stage: NSObject {
             quickAdd.close()
             guard engine.arrangement != nil else { return }
             add(id)
-            if engine.ids.count > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.offerMore() } }
+            if engine.ids.count > 1 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.offerMore() } }
         }
     }
 
@@ -213,6 +220,7 @@ final class Stage: NSObject {
     func releaseAll() { engine.dissolve(); wake() }
 
     func adopt(_ a: Arrangement, frame: CGRect) {
+        leaveOtherSpace()
         engine.adopt(a, frame: frame)
         glass.show(engine.tick(0))
         arrange(front: engine.arrangement?.tree.ids.first)
@@ -271,7 +279,7 @@ final class Stage: NSObject {
         link?.invalidate(); link = nil
         engine.cancelDrag()
         engine.refit()
-        if engine.arrangement != nil { wake() }
+        if engine.arrangement != nil || !engine.isIdle { wake() }
     }
 
     func close() { link?.invalidate(); link = nil; glass.orderOut(nil); hint.orderOut(nil); quickAdd.close() }

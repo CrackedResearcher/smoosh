@@ -12,7 +12,16 @@ final class FakeWindows: WindowSystem {
     var maximums: [WindowID: CGSize] = [:]
     var fixed: [WindowID: CGSize] = [:]
     func fixedSize(of id: WindowID) -> CGSize? { fixed[id] }
+    var frozen: Set<WindowID> = []
+    var aspect: [WindowID: CGFloat] = [:]
+    private(set) var changes = 0
     func setBounds(_ r: CGRect, of id: WindowID) {
+        if frozen.contains(id) { return }
+        if r.size != all[id]?.size { changes += 1 }
+        if let a = aspect[id] {
+            all[id] = CGRect(x: r.minX, y: r.minY, width: r.width, height: (r.width / a).rounded())
+            return
+        }
         let least = fixed[id] ?? minimums[id] ?? .zero
         let most = fixed[id] ?? maximums[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
         all[id] = CGRect(x: r.minX, y: r.minY, width: min(max(r.width, least.width), most.width), height: min(max(r.height, least.height), most.height))
@@ -416,6 +425,8 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         let e = pair(), layout = w.all
         e.abandon(); settle(e)
         #expect(e.ids.isEmpty && w.all == layout && e.isIdle)
+        e.undo(); e.undo(); settle(e)
+        #expect(e.ids.isEmpty && w.all == layout, "undo does not reach back into the other Space")
     }
 
     @Test func oneDamagedSetupDoesNotHideTheRest() throws {
@@ -460,5 +471,134 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         w.maximums[2] = CGSize(width: CGFloat.infinity, height: 385)
         let e = pair(), top = w.all[2]!.minY
         #expect(w.all[2]!.height == 385 && top == w.all[1]!.minY)
+    }
+
+    private func moveGap(_ dx: CGFloat, _ e: Engine) {
+        let grab = CGPoint(x: w.all[1]!.maxX + 6, y: 300)
+        e.beginGlassDrag(at: grab); e.endDrag(at: CGPoint(x: grab.x + dx, y: 300))
+    }
+
+    @Test(arguments: [-100.0, 100.0]) func aSlowAppIsNotMistakenForAStubbornOne(dx: CGFloat) {
+        let e = pair()
+        for _ in 1...2 {
+            let before = w.all[1]!.width
+            w.frozen = [2]
+            moveGap(dx, e)
+            for _ in 0..<240 { _ = e.tick(1 / 120) }
+            #expect(abs(w.all[1]!.width - before - dx) > 20, "the limit was learned")
+            w.frozen = []
+            settle(e); settle(e)
+            #expect(abs(w.all[1]!.width - before - dx) <= 1, "and forgotten once the app caught up")
+            #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && w.all[2]!.maxX == e.frame.maxX - 12)
+        }
+        #expect(e.isIdle && !e.isWaitingForWindows)
+    }
+
+    @Test func draggingDuringARecheckNeverOverlaps() {
+        let e = pair()
+        w.minimums[2] = CGSize(width: 420, height: 100)
+        moveGap(150, e)
+        var ticks = 0
+        while !e.isWaitingForWindows || ticks < 390, ticks < 600 { _ = e.tick(1 / 120); ticks += 1 }
+        let rim = CGPoint(x: e.frame.midX, y: e.frame.minY + 4)
+        e.beginGlassDrag(at: rim)
+        for i in 1...60 { e.movePointer(to: CGPoint(x: rim.x, y: rim.y + CGFloat(i))); _ = e.tick(1 / 120) }
+        for _ in 0..<90 { _ = e.tick(1 / 120) }
+        #expect(w.all[2]!.minY == w.all[1]!.minY && w.all[2]!.minX - w.all[1]!.maxX == 12)
+        e.endDrag(at: CGPoint(x: rim.x, y: rim.y + 60)); settle(e); settle(e)
+        #expect(e.isIdle && !e.isWaitingForWindows)
+    }
+
+    @Test func aZoomedWindowWithALimitHoldsStill() {
+        let e = pair()
+        w.maximums[2] = CGSize(width: 500, height: CGFloat.infinity)
+        e.focused = 2; e.toggleZoom()
+        for _ in 0..<150 { _ = e.tick(1 / 120) }
+        let height = w.all[2]!.height
+        for _ in 0..<500 { _ = e.tick(1 / 120); #expect(w.all[2]!.height == height) }
+    }
+
+    @Test func pullingACentredWindowPastItsSlotGrowsOnlyByTheExcess() {
+        w.maximums[2] = CGSize(width: 400, height: 300)
+        let e = pair(); settle(e)
+        w.maximums[2] = nil
+        let start = w.all[2]!, frame = e.frame
+        #expect(frame.height == 424)
+        e.beginWindowDrag(2, at: CGPoint(x: start.midX, y: start.maxY))
+        for i in 1...50 { w.all[2]!.size.height = 300 + CGFloat(i * 3); e.movePointer(to: CGPoint(x: start.midX, y: start.maxY + CGFloat(i * 3))); _ = e.tick(1 / 120) }
+        e.endDrag(at: CGPoint(x: start.midX, y: start.maxY + 150)); settle(e)
+        #expect(w.all[2]!.height == 450 && e.frame.height == 474)
+    }
+
+    @Test(arguments: [300.0, 620.0, 700.0]) func aLockedShapeSettlesInsteadOfFlickering(neighbour: CGFloat) {
+        w.aspect[2] = 16.0 / 9
+        w.all[2]!.size = CGSize(width: 400, height: 225)
+        w.minimums[1] = CGSize(width: neighbour, height: 100)
+        let e = pair()
+        for _ in 0..<6 { settle(e) }
+        let settled = w.changes
+        for _ in 0..<12 { settle(e) }
+        #expect(w.changes == settled, "no more size changes after 30 seconds")
+        #expect(e.isIdle && !e.isWaitingForWindows)
+        #expect(w.all[2]!.minX >= w.all[1]!.maxX)
+    }
+
+    @Test func aRoundingTerminalCanStillShrinkTheFrame() {
+        let e = pair(), start = w.all[2]!, frame = e.frame
+        w.all[2]!.size.width -= 4
+        let pressed = w.all[2]!
+        e.beginWindowDrag(2, at: CGPoint(x: pressed.maxX, y: 300))
+        for i in 1...20 { w.all[2]!.size.width = pressed.width - CGFloat(i * 4); e.movePointer(to: CGPoint(x: pressed.maxX - CGFloat(i * 4), y: 300)); _ = e.tick(1 / 120) }
+        e.endDrag(at: CGPoint(x: pressed.maxX - 80, y: 300)); settle(e)
+        #expect(e.frame.width == frame.width - 84 && w.all[2]!.width == start.width - 84)
+    }
+
+    @Test func resizingACentredWindowLeavesTheFrameAlone() {
+        w.maximums[2] = CGSize(width: 400, height: 300)
+        let e = pair(); settle(e)
+        let frame = e.frame, start = w.all[2]!
+        #expect(start.height == 300)
+        w.maximums[2] = nil
+        e.beginWindowDrag(2, at: CGPoint(x: start.midX, y: start.maxY))
+        for i in 1...10 { w.all[2]!.size.height = 300 + CGFloat(i * 2); e.movePointer(to: CGPoint(x: start.midX, y: start.maxY + CGFloat(i * 2))); _ = e.tick(1 / 120) }
+        e.endDrag(at: CGPoint(x: start.midX, y: start.maxY + 20)); settle(e)
+        #expect(e.frame == frame && w.all[2]!.height == 320)
+        #expect(abs(w.all[2]!.midY - frame.midY) <= 1)
+    }
+
+    @Test func pullingAnOuterEdgeGrowsTheFrameByThatMuch() {
+        let e = pair(), frame = e.frame, start = w.all[2]!, neighbour = w.all[1]!
+        e.beginWindowDrag(2, at: CGPoint(x: start.maxX, y: 300))
+        for i in 1...10 { w.all[2]!.size.width = start.width + CGFloat(i * 3); e.movePointer(to: CGPoint(x: start.maxX + CGFloat(i * 3), y: 300)); _ = e.tick(1 / 120) }
+        e.endDrag(at: CGPoint(x: start.maxX + 30, y: 300)); settle(e)
+        #expect(e.frame == CGRect(x: frame.minX, y: frame.minY, width: frame.width + 30, height: frame.height))
+        #expect(w.all[1] == neighbour && w.all[2]!.width == start.width + 30)
+    }
+
+    @Test func aFixedWindowThatChangesItsOwnSizeIsFollowed() {
+        w.fixed[2] = w.all[2]!.size
+        let e = pair()
+        w.fixed[2] = CGSize(width: 340, height: 360)
+        w.all[2]!.size = w.fixed[2]!
+        settle(e)
+        #expect(w.all[2]!.size == CGSize(width: 340, height: 360))
+        #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && e.isIdle)
+    }
+
+    @Test func aRealLimitDoesNotHideALaterStall() {
+        let e = pair()
+        w.minimums[2] = CGSize(width: 350, height: 100)
+        moveGap(150, e); settle(e); settle(e)
+        #expect(w.all[2]!.width == 350)
+        moveGap(-200, e); settle(e); settle(e)
+        let wide = w.all[2]!.width
+        #expect(wide == 550)
+        w.frozen = [2]
+        moveGap(200, e)
+        for _ in 0..<300 { _ = e.tick(1 / 120) }
+        w.frozen = []
+        settle(e); settle(e)
+        #expect(w.all[2]!.width == 350, "it can shrink again once the app wakes up")
+        #expect(e.isIdle && !e.isWaitingForWindows)
     }
 }
