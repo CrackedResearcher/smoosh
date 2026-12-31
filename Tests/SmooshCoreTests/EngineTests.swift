@@ -471,16 +471,56 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         e.beginGlassDrag(at: grab); e.endDrag(at: CGPoint(x: grab.x + dx, y: 300))
     }
 
-    @Test(arguments: [-150.0, 150.0]) func aSlowAppIsNotMistakenForAStubbornOne(dx: CGFloat) {
-        let e = pair(), before = w.all[1]!.width
-        w.frozen = [2]
-        moveGap(dx, e)
-        for _ in 0..<150 { _ = e.tick(1 / 120) }
-        w.frozen = []
-        settle(e); settle(e)
-        #expect(abs(w.all[1]!.width - before - dx) <= 1)
-        #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && w.all[2]!.maxX == e.frame.maxX - 12)
+    @Test(arguments: [-100.0, 100.0]) func aSlowAppIsNotMistakenForAStubbornOne(dx: CGFloat) {
+        let e = pair()
+        for _ in 1...2 {
+            let before = w.all[1]!.width
+            w.frozen = [2]
+            moveGap(dx, e)
+            for _ in 0..<240 { _ = e.tick(1 / 120) }
+            #expect(abs(w.all[1]!.width - before - dx) > 20, "the limit was learned")
+            w.frozen = []
+            settle(e); settle(e)
+            #expect(abs(w.all[1]!.width - before - dx) <= 1, "and forgotten once the app caught up")
+            #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && w.all[2]!.maxX == e.frame.maxX - 12)
+        }
         #expect(e.isIdle && !e.isWaitingForWindows)
+    }
+
+    @Test func draggingDuringARecheckNeverOverlaps() {
+        let e = pair()
+        w.minimums[2] = CGSize(width: 420, height: 100)
+        moveGap(150, e)
+        var ticks = 0
+        while !e.isWaitingForWindows || ticks < 390, ticks < 600 { _ = e.tick(1 / 120); ticks += 1 }
+        let rim = CGPoint(x: e.frame.midX, y: e.frame.minY + 4)
+        e.beginGlassDrag(at: rim)
+        for i in 1...60 { e.movePointer(to: CGPoint(x: rim.x, y: rim.y + CGFloat(i))); _ = e.tick(1 / 120) }
+        for _ in 0..<90 { _ = e.tick(1 / 120) }
+        #expect(w.all[2]!.minY == w.all[1]!.minY && w.all[2]!.minX - w.all[1]!.maxX == 12)
+        e.endDrag(at: CGPoint(x: rim.x, y: rim.y + 60)); settle(e); settle(e)
+        #expect(e.isIdle && !e.isWaitingForWindows)
+    }
+
+    @Test func aZoomedWindowWithALimitHoldsStill() {
+        let e = pair()
+        w.maximums[2] = CGSize(width: 500, height: CGFloat.infinity)
+        e.focused = 2; e.toggleZoom()
+        for _ in 0..<150 { _ = e.tick(1 / 120) }
+        let height = w.all[2]!.height
+        for _ in 0..<500 { _ = e.tick(1 / 120); #expect(w.all[2]!.height == height) }
+    }
+
+    @Test func pullingACentredWindowPastItsSlotGrowsOnlyByTheExcess() {
+        w.maximums[2] = CGSize(width: 400, height: 300)
+        let e = pair(); settle(e)
+        w.maximums[2] = nil
+        let start = w.all[2]!, frame = e.frame, slotBottom = frame.maxY - 12
+        e.beginWindowDrag(2, at: CGPoint(x: start.midX, y: start.maxY))
+        for i in 1...50 { w.all[2]!.size.height = 300 + CGFloat(i * 3); e.movePointer(to: CGPoint(x: start.midX, y: start.maxY + CGFloat(i * 3))); _ = e.tick(1 / 120) }
+        let bottom = w.all[2]!.maxY
+        e.endDrag(at: CGPoint(x: start.midX, y: bottom)); settle(e)
+        #expect(abs(e.frame.height - frame.height - (bottom - slotBottom)) <= 1)
     }
 
     @Test func resizingACentredWindowLeavesTheFrameAlone() {

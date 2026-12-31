@@ -94,6 +94,7 @@ public final class Engine {
     private var rechecks: [WindowID: (due: CGFloat, asked: Bool)] = [:]
     private var rechecked: Set<WindowID> = []
     private var frameAtPress = CGRect.zero
+    private var slotAtPress = CGRect.zero
     private var refusal: [WindowID: CGFloat] = [:]
     private var firstAnswer: [WindowID: CGSize] = [:]
     private var history: [Snapshot] = []
@@ -166,20 +167,26 @@ public final class Engine {
 
     /// Asks once more, a little later, for the size a window seemed to refuse. A slow app complies; a stubborn one does not move.
     private func recheckLimits() {
-        guard !rechecks.isEmpty, drag == nil, let arrangement else { return }
+        guard !rechecks.isEmpty, let arrangement else { return }
+        if drag != nil {
+            for id in rechecks.keys { rechecks[id] = (clock + 2, false) }
+            return
+        }
         let plain = arrangement.tree.rects(in: content, gap: Metrics.gap)
         for (id, check) in rechecks where clock >= check.due {
-            guard let actual = system.bounds(of: id), let leaf = arrangement.leaf(of: id), let slot = plain[leaf] else { rechecks[id] = nil; continue }
+            guard let actual = system.bounds(of: id), let leaf = arrangement.leaf(of: id), let slot = zoomed == leaf ? content : plain[leaf] else { rechecks[id] = nil; continue }
             if !check.asked {
                 rechecks[id] = (clock + 1.2, true)
                 system.setBounds(CGRect(origin: actual.origin, size: slot.size).rounded, of: id)
                 continue
             }
             rechecks[id] = nil
-            rechecked.insert(id)
             let least = minimums[id] ?? .zero, most = maximums[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
-            if actual.width < least.width - 8 || actual.height < least.height - 8 { minimums[id] = nil }
-            if actual.width > most.width + 8 || actual.height > most.height + 8 { maximums[id] = nil }
+            let shrank = actual.width < least.width - 8 || actual.height < least.height - 8
+            let grew = actual.width > most.width + 8 || actual.height > most.height + 8
+            if shrank { minimums[id] = nil }
+            if grew { maximums[id] = nil }
+            if !shrank, !grew { rechecked.insert(id) }
         }
     }
 
@@ -448,6 +455,7 @@ public final class Engine {
         guard arrangement != nil, let b = system.bounds(of: id) else { return }
         magnet.letGo()
         frameAtPress = frame
+        slotAtPress = arrangement?.leaf(of: id).flatMap { leafRects[$0] } ?? b
         if contains(id) { focused = id } else { noteFixedSize(id) }
         drag = .window(id, start: b, grab: p, moving: false)
     }
@@ -484,7 +492,10 @@ public final class Engine {
         guard case .window(let id, let start, _, let moving) = drag, let b = system.bounds(of: id) else { return }
         guard moving else {
             // Drop any limit learned earlier: this window has just shown what size it accepts.
-            if contains(id), b.size != start.size, !fixed.contains(id) { minimums[id] = nil }
+            if contains(id), b.size != start.size, !fixed.contains(id) {
+                minimums[id] = nil
+                if zoomed != nil { maximums[id] = nil }
+            }
             return
         }
         if contains(id) {
@@ -607,7 +618,10 @@ public final class Engine {
                 arrangement = arrangement?.with { $0.settingRatio(first / max(1, length), at: bar.path[...]) }
             } else {
                 let outward: CGFloat = edge == .left || edge == .top ? -1 : 1
-                let side = (b.side(edge) - start.side(edge)) * outward
+                // Count only what goes past the slot, not the free room a centred window had around it.
+                let wasCentred = abs(start.side(edge) - slotAtPress.side(edge)) > 1.5
+                let past = (b.side(edge) - slotAtPress.side(edge)) * outward
+                let side = wasCentred ? max(0, past) : past
                 let now = (frame.side(edge) - frameAtPress.side(edge)) * outward
                 frame = frame.extended(edge, by: side - now)
             }

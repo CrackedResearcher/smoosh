@@ -158,7 +158,7 @@ final class LiveDesktop: Desktop {
     }
 
     func candidates() -> [Candidate] {
-        ordinary().lazy.filter { self.canTile($0.id) }.prefix(10).compactMap { w in
+        ordinary().filter { canTile($0.id) }.prefix(10).compactMap { w in
             guard let app = NSRunningApplication(processIdentifier: w.pid), let icon = app.icon else { return nil }
             return Candidate(id: w.id, name: app.localizedName ?? "Window", icon: icon)
         }
