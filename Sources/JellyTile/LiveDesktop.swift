@@ -1,0 +1,161 @@
+import AppKit
+import ApplicationServices
+import JellyCore
+
+// Private but long-stable: the only way to match an Accessibility window to its window number.
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ id: inout CGWindowID) -> AXError
+
+struct WindowInfo {
+    let id: WindowID, pid: pid_t, bounds: CGRect, layer: Int, onScreen: Bool
+    init?(_ d: [String: Any]) {
+        guard let id = d[kCGWindowNumber as String] as? WindowID,
+              let pid = d[kCGWindowOwnerPID as String] as? pid_t,
+              let b = d[kCGWindowBounds as String] as? NSDictionary,
+              let r = CGRect(dictionaryRepresentation: b),
+              (d[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+        self.id = id; self.pid = pid; bounds = r
+        layer = d[kCGWindowLayer as String] as? Int ?? 0
+        onScreen = d[kCGWindowIsOnscreen as String] as? Bool ?? false
+    }
+
+    /// Everything on screen, front to back.
+    static func onScreen() -> [WindowInfo] {
+        let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return raw.compactMap(WindowInfo.init)
+    }
+
+    static func one(_ id: WindowID) -> WindowInfo? {
+        (CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]])?.first.flatMap(WindowInfo.init)
+    }
+}
+
+/// Moves one app's window off the main thread. Slow apps skip steps instead of holding up the animation.
+private final class Mover {
+    let element: AXUIElement
+    private let queue = DispatchQueue(label: "jellytile.mover", qos: .userInteractive)
+    private let lock = NSLock()
+    private var next: CGRect?
+    private var running = false
+
+    init(_ element: AXUIElement) {
+        self.element = element
+        AXUIElementSetMessagingTimeout(element, 0.5)
+    }
+
+    func move(to r: CGRect) {
+        lock.lock(); defer { lock.unlock() }
+        next = r
+        guard !running else { return }
+        running = true
+        queue.async { self.drain() }
+    }
+
+    private func drain() {
+        var lastSize: CGSize?
+        while true {
+            lock.lock()
+            guard let r = next else { running = false; lock.unlock(); return }
+            next = nil
+            lock.unlock()
+            var p = r.origin, s = r.size
+            AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, AXValueCreate(.cgPoint, &p)!)
+            if s != lastSize {
+                AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &s)!)
+                lastSize = s
+            }
+        }
+    }
+
+    var isMinimized: Bool {
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &v)
+        return v as? Bool ?? false
+    }
+}
+
+final class LiveDesktop: Desktop {
+    private var movers: [WindowID: Mover] = [:]
+
+    // macOS owns a real window while it is being dragged; LiveController nudges the drag itself instead.
+    let movesHeldWindow = false
+
+    func bounds(of id: WindowID) -> CGRect? { WindowInfo.one(id)?.bounds }
+    func setBounds(_ r: CGRect, of id: WindowID) { mover(for: id)?.move(to: r) }
+    func area(for r: CGRect) -> CGRect { flip(screen(for: r).visibleFrame).insetBy(dx: 6, dy: 6) }
+
+    func isGone(_ id: WindowID) -> Bool {
+        guard let info = WindowInfo.one(id) else { movers[id] = nil; return true }
+        if info.onScreen { return false }
+        // Off screen can also just mean another Space, so ask before letting go of it.
+        return NSRunningApplication(processIdentifier: info.pid)?.isHidden == true || mover(for: id)?.isMinimized == true
+    }
+
+    /// Whether this is a normal window that lets us move and resize it.
+    func canTile(_ id: WindowID) -> Bool {
+        guard let e = mover(for: id)?.element else { return false }
+        var ok: DarwinBoolean = false
+        return AXUIElementIsAttributeSettable(e, kAXSizeAttribute as CFString, &ok) == .success && ok.boolValue
+    }
+
+    private func mover(for id: WindowID) -> Mover? {
+        if let m = movers[id] { return m }
+        guard let pid = WindowInfo.one(id)?.pid else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v)
+        for e in v as? [AXUIElement] ?? [] {
+            var n: CGWindowID = 0
+            if _AXUIElementGetWindow(e, &n) == .success, n == id {
+                let m = Mover(e); movers[id] = m; return m
+            }
+        }
+        return nil
+    }
+
+    func arrange(glass: NSPanel, tiles: [WindowID], front: WindowID?) {
+        let set = Set(tiles)
+        let stack = WindowInfo.onScreen().filter { $0.layer == 0 && $0.id != WindowID(glass.windowNumber) }
+        guard let lowest = stack.lastIndex(where: { set.contains($0.id) }) else { return }
+        let area = tiles.compactMap { id in stack.first { $0.id == id }?.bounds }.reduce(CGRect.null) { $0.union($1) }
+        let covered = stack[..<lowest].contains { !set.contains($0.id) && $0.bounds.intersects(area) }
+        if covered, let front, set.contains(front) {
+            for id in tiles.filter({ $0 != front }) + [front] {
+                if let e = mover(for: id)?.element { AXUIElementPerformAction(e, kAXRaiseAction as CFString) }
+            }
+        }
+        glass.order(.below, relativeTo: Int(WindowInfo.onScreen().last { set.contains($0.id) }?.id ?? stack[lowest].id))
+    }
+
+    enum Hit { case glass, window(WindowInfo), nothing }
+
+    func hit(_ p: CGPoint, stage: Stage) -> Hit {
+        for w in WindowInfo.onScreen() where w.bounds.contains(p) {
+            if w.id == WindowID(max(0, stage.glass.windowNumber)) {
+                if stage.engine.isGlass(at: p) { return .glass }
+                continue
+            }
+            if w.layer == 0 { return .window(w) }
+            // A menu, the Dock or a popover is on top here.
+            if w.layer > 0, w.layer < 1000, w.bounds.width < 1200 { return .nothing }
+        }
+        return .nothing
+    }
+
+    /// True for the empty part of a title bar or toolbar, so tabs and buttons keep their own menus.
+    func isTitleBar(_ p: CGPoint, of w: WindowInfo) -> Bool {
+        let y = p.y - w.bounds.minY
+        guard y < 52 else { return false }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.15)
+        var e: AXUIElement?, role: CFTypeRef?
+        guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &e) == .success, let e else { return y < 28 }
+        AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &role)
+        switch role as? String {
+        case kAXWindowRole, kAXToolbarRole: return true
+        case kAXStaticTextRole, kAXGroupRole, kAXTabGroupRole, kAXSplitGroupRole: return y < 30
+        default: return false
+        }
+    }
+}
