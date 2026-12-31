@@ -24,4 +24,5 @@ cat > $APP/Contents/Info.plist <<'P'
 </dict></plist>
 P
 codesign --force --sign - $APP
-echo "Built $APP"
+ditto -c -k --keepParent $APP dist/Smoosh.zip
+echo "Built $APP and dist/Smoosh.zip"
