@@ -69,9 +69,10 @@ final class Demo: Desktop {
         let image = NSCursor.arrow.image
         cursor = panel(CGRect(origin: .zero, size: CGSize(width: image.size.width * 1.4, height: image.size.height * 1.4)), Image(nsImage: image).resizable())
         cursor.level = .statusBar; cursor.ignoresMouseEvents = true
-        stage.glass.onMouse = { [weak self] type, p in
+        stage.glass.onMouse = { [weak self] type, p, clicks in
             guard let e = self?.stage.engine else { return }
             switch type {
+            case .leftMouseDown where clicks == 2: e.evenOut(at: p)
             case .leftMouseDown: e.beginGlassDrag(at: p)
             case .leftMouseDragged: e.movePointer(to: p)
             default: e.endDrag(at: p)
@@ -141,7 +142,7 @@ final class Demo: Desktop {
     @MainActor private func walkthrough() async {
         let (notes, music, term) = (windows[0], windows[1], windows[2])
         func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
-        defer { if !Task.isCancelled { cursor.orderOut(nil); caption.text = "Your turn. Drag the windows, the gaps or the glass edge." } }
+        defer { if !Task.isCancelled { cursor.orderOut(nil); caption.text = "Your turn. Pull one out, then throw it back at the glass." } }
 
         caption.text = "Right-click a title bar and put it in a tiling frame"
         var hand = CGPoint(x: notes.bounds.maxX + 90, y: notes.bounds.minY + 160)

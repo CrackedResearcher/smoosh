@@ -29,7 +29,7 @@ private final class FlippedView: NSView {
 
 /// The see-through panel that draws the glass. One container holds every piece, so macOS melts them together.
 final class GlassPanel: NSPanel {
-    var onMouse: ((NSEvent.EventType, CGPoint) -> Void)?
+    var onMouse: ((NSEvent.EventType, CGPoint, Int) -> Void)?
     private let host = FlippedView()
     private let frameGlass = NSGlassEffectView()
     private let skirtGlass = NSGlassEffectView()
@@ -84,9 +84,41 @@ final class GlassPanel: NSPanel {
 
     override func sendEvent(_ e: NSEvent) {
         switch e.type {
-        case .leftMouseDown, .leftMouseDragged, .leftMouseUp: onMouse?(e.type, pointerLocation())
+        case .leftMouseDown, .leftMouseDragged, .leftMouseUp: onMouse?(e.type, pointerLocation(), e.clickCount)
         default: super.sendEvent(e)
         }
+    }
+}
+
+/// A soft light over the spot where the held window will land.
+final class LandingHint: NSPanel {
+    private let glow = CALayer()
+
+    init(above level: NSWindow.Level) {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false; backgroundColor = .clear; hasShadow = false; ignoresMouseEvents = true
+        self.level = NSWindow.Level(level.rawValue + 1)
+        hidesOnDeactivate = false; isReleasedWhenClosed = false; animationBehavior = .none
+        let v = NSView(); v.wantsLayer = true
+        contentView = v
+        glow.cornerRadius = 16; glow.cornerCurve = .continuous
+        glow.backgroundColor = NSColor.white.withAlphaComponent(0.20).cgColor
+        glow.borderColor = NSColor.white.withAlphaComponent(0.75).cgColor
+        glow.borderWidth = 1.5
+        v.layer?.addSublayer(glow)
+    }
+
+    func show(_ scene: Scene) {
+        guard let r = scene.landing, scene.landingOpacity > 0.01 else {
+            if isVisible { orderOut(nil) }
+            return
+        }
+        setFrame(flip(r), display: false)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        glow.frame = CGRect(origin: .zero, size: r.size)
+        CATransaction.commit()
+        alphaValue = scene.landingOpacity
+        if !isVisible { orderFrontRegardless() }
     }
 }
 
@@ -94,6 +126,7 @@ final class GlassPanel: NSPanel {
 final class Stage: NSObject {
     let engine: Engine
     let glass: GlassPanel
+    private let hint: LandingHint
     private let desktop: Desktop
     private var link: CADisplayLink?
     private var last: CFTimeInterval = 0
@@ -103,6 +136,7 @@ final class Stage: NSObject {
         self.desktop = desktop
         engine = Engine(system: desktop)
         glass = GlassPanel(level: level)
+        hint = LandingHint(above: level)
         super.init()
     }
 
@@ -130,14 +164,14 @@ final class Stage: NSObject {
     func remove(_ id: WindowID) { engine.remove(id); wake() }
     func releaseAll() { engine.dissolve(); wake() }
 
-    func close() { link?.invalidate(); link = nil; glass.orderOut(nil) }
+    func close() { link?.invalidate(); link = nil; glass.orderOut(nil); hint.orderOut(nil) }
 
     @objc private func step() {
         let now = CACurrentMediaTime()
         let scene = engine.tick(min(0.05, now - last))
         glass.show(scene)
-        // A tap on the trackpad when the two sides hit.
-        if scene.impact > 150 { NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now) }
+        hint.show(scene)
+        Feel.shared.play(scene)
         last = now
         if engine.isIdle, now > awakeUntil { link?.invalidate(); link = nil }
     }

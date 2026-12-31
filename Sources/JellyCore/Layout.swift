@@ -85,6 +85,13 @@ public indirect enum Node: Equatable, Sendable {
         }
     }
 
+    public func swapping(_ x: WindowID, _ y: WindowID) -> Node {
+        switch self {
+        case .leaf(let id): return .leaf(id == x ? y : id == y ? x : id)
+        case .split(let axis, let ratio, let a, let b): return .split(axis, ratio, a.swapping(x, y), b.swapping(x, y))
+        }
+    }
+
     public func settingRatio(_ value: CGFloat, at path: ArraySlice<Bool>) -> Node {
         guard case .split(let axis, let ratio, let a, let b) = self else { return self }
         guard let step = path.first else { return .split(axis, min(0.85, max(0.15, value)), a, b) }
@@ -97,7 +104,8 @@ public indirect enum Node: Equatable, Sendable {
 public enum Drop: Equatable, Sendable {
     case frame(Edge)
     case tile(WindowID, Edge)
-    public var edge: Edge { switch self { case .frame(let e), .tile(_, let e): e } }
+    /// Trade places with this tile.
+    case swap(WindowID)
 }
 
 extension CGRect {

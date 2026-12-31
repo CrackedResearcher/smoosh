@@ -167,4 +167,69 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         #expect(e.isIdle)
         #expect(w.all[2]!.minX - w.all[1]!.maxX == 12)
     }
+
+    private func pair() -> Engine {
+        let e = Engine(system: w)
+        e.add(1); settle(e)
+        dragWindow(2, by: CGVector(dx: -250, dy: 0), e, w); settle(e)
+        return e
+    }
+
+    /// Moves window 2 left by `distance` in `steps` frames, then lets go.
+    private func fling(_ distance: CGFloat, steps: Int) -> Engine {
+        let e = Engine(system: w)
+        e.add(1); settle(e)
+        w.all[2]!.origin.x = 1050
+        let start = w.all[2]!
+        e.beginWindowDrag(2, at: CGPoint(x: 1200, y: 134))
+        for i in 1...steps {
+            let d = distance * CGFloat(i) / CGFloat(steps)
+            w.all[2] = start.offsetBy(dx: -d, dy: 0)
+            e.movePointer(to: CGPoint(x: 1200 - d, y: 134)); _ = e.tick(1 / 120)
+        }
+        e.endDrag(at: CGPoint(x: 1200 - distance, y: 134))
+        return e
+    }
+
+    @Test func throwingJoinsButASlowDropDoesNot() {
+        #expect(fling(180, steps: 10).ids == [1, 2])
+        #expect(fling(180, steps: 120).ids == [1])
+    }
+
+    @Test func droppingOnTheMiddleSwaps() {
+        let e = pair(), a = w.all[1]!, b = w.all[2]!
+        dragWindow(2, by: CGVector(dx: a.midX - b.midX, dy: a.midY - b.minY - 14), e, w)
+        #expect(e.ids == [2, 1])
+        settle(e)
+        #expect(w.all[2] == a && w.all[1] == b)
+    }
+
+    @Test func gapClicksAtHalfAndDoubleClickEvensOut() {
+        let e = pair()
+        let y: CGFloat = 300, grab = CGPoint(x: w.all[1]!.maxX + 6, y: y), middle = e.frame.midX
+        e.beginGlassDrag(at: grab)
+        e.movePointer(to: CGPoint(x: middle + 7, y: y))
+        #expect(e.tick(1 / 120).detent)
+        #expect(!e.tick(1 / 120).detent, "clicks once, not continuously")
+        e.endDrag(at: CGPoint(x: middle + 7, y: y)); settle(e)
+        #expect(abs(w.all[1]!.width - w.all[2]!.width) <= 1)
+        e.beginGlassDrag(at: CGPoint(x: middle, y: y)); e.endDrag(at: CGPoint(x: middle + 60, y: y)); settle(e)
+        #expect(w.all[1]!.width > w.all[2]!.width + 50)
+        e.evenOut(at: CGPoint(x: w.all[1]!.maxX + 6, y: y)); settle(e)
+        #expect(abs(w.all[1]!.width - w.all[2]!.width) <= 1)
+    }
+
+    @Test func hintMatchesWhereItLands() {
+        let e = Engine(system: w)
+        e.add(1); settle(e)
+        let start = w.all[2]!
+        e.beginWindowDrag(2, at: CGPoint(x: 1100, y: 134))
+        w.all[2] = start.offsetBy(dx: -250, dy: 0)
+        e.movePointer(to: CGPoint(x: 850, y: 134))
+        let hint = settle(e).landing!
+        e.endDrag(at: CGPoint(x: 850, y: 134))
+        let after = settle(e)
+        #expect(abs(hint.minX - w.all[2]!.minX) <= 1 && abs(hint.width - w.all[2]!.width) <= 1)
+        #expect(after.landing == nil && e.isIdle)
+    }
 }

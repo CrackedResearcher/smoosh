@@ -17,6 +17,13 @@ public struct Scene: Equatable, Sendable {
     public var grips: [CGRect] = []
     /// Speed of a hit that happened this step, in points per second.
     public var impact: CGFloat = 0
+    /// Where the held window will land if let go now, and how visible that hint is.
+    public var landing: CGRect?
+    public var landingOpacity: CGFloat = 0
+    /// The gap being dragged just clicked into a half or a third.
+    public var detent = false
+    /// A window just came loose.
+    public var released = false
 }
 
 public final class Engine {
@@ -29,6 +36,11 @@ public final class Engine {
         public static let capture: CGFloat = 80
         /// A tile comes loose once the pointer is this far outside the frame.
         public static let tear: CGFloat = 60
+        /// Slowest throw that counts, and how far ahead of the hand it carries.
+        public static let throwSpeed: CGFloat = 900
+        public static let throwTime: CGFloat = 0.22
+        /// The gap sticks to halves and thirds within this distance.
+        public static let detent: CGFloat = 12
     }
 
     private enum Drag {
@@ -50,6 +62,11 @@ public final class Engine {
     private var skirt = Spring(0, stiffness: 260, damping: 22)
     private var drag: Drag?
     private var pointer: CGPoint = .zero
+    private var lastPointer: CGPoint?
+    private var pointerVelocity = CGVector.zero
+    private var landing: RectSpring?
+    private var landingFade = Spring(0, stiffness: 420, damping: 38)
+    private var atDetent = false, detentHit = false, cameLoose = false
     private var magnet = Magnet()
     private var arriving: [WindowID: CGFloat] = [:]
     private var ripples: [(delay: CGFloat, id: WindowID, kick: CGVector)] = []
@@ -62,7 +79,7 @@ public final class Engine {
     public var ids: [WindowID] { tree?.ids ?? [] }
     public func contains(_ id: WindowID) -> Bool { ids.contains(id) }
     public var isIdle: Bool {
-        drag == nil && magnet.isSettled && ripples.isEmpty && arriving.isEmpty && skirt.isSettled && (glass?.isSettled ?? true) && tiles.values.allSatisfy(\.isSettled)
+        drag == nil && magnet.isSettled && ripples.isEmpty && arriving.isEmpty && landingFade.isSettled && skirt.isSettled && (glass?.isSettled ?? true) && tiles.values.allSatisfy(\.isSettled)
     }
 
     private var content: CGRect { frame.insetBy(dx: Metrics.rim, dy: Metrics.rim) }
@@ -98,19 +115,34 @@ public final class Engine {
 
     public func dissolve() { ids.forEach(remove) }
 
-    private func insert(_ id: WindowID, bounds b: CGRect, at drop: Drop) {
-        guard let tree else { return }
+    /// The layout that results from dropping a window, used both for the hint and the real thing.
+    private func outcome(of drop: Drop, for id: WindowID, bounds b: CGRect) -> (tree: Node, frame: CGRect)? {
+        guard let tree else { return nil }
+        if tree.ids.contains(id) {
+            guard let others = tree.removing(id) else { return nil }
+            switch drop {
+            case .swap(let t): return (tree.swapping(id, t), frame)
+            case .tile(let t, let e): return (others.splitting(t, with: id, at: e), frame)
+            case .frame(let e): return (others.adding(id, at: e, share: others.ids.count == 1 ? 0.5 : 0.35), frame)
+            }
+        }
         switch drop {
+        case .swap: return nil
         case .tile(let target, let edge):
-            self.tree = tree.splitting(target, with: id, at: edge)
+            return (tree.splitting(target, with: id, at: edge), frame)
         case .frame(let edge):
             let horizontal = edge.axis == .horizontal
             let want = horizontal ? b.width : b.height
             let have = horizontal ? content.width : content.height
             let area = system.area(for: frame)
-            frame = frame.extended(edge, by: want + Metrics.gap).fitted(in: area)
-            self.tree = tree.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have))))
+            return (tree.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have)))),
+                    frame.extended(edge, by: want + Metrics.gap).fitted(in: area))
         }
+    }
+
+    private func insert(_ id: WindowID, bounds b: CGRect, at drop: Drop) {
+        guard let next = outcome(of: drop, for: id, bounds: b) else { return }
+        (tree, frame) = next
         launch(id, from: b)
         skirtOwner = id
         skirt.value = max(skirt.value, 0.6)
@@ -150,6 +182,13 @@ public final class Engine {
         drag = bar.map(Drag.divider) ?? .frame(start: frame, from: p)
     }
 
+    /// Double-clicking a gap makes both sides equal.
+    public func evenOut(at p: CGPoint) {
+        guard let bar = tree?.dividers(in: content, gap: Metrics.gap).first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(p) }) else { return }
+        tree = tree?.settingRatio(0.5, at: bar.path[...])
+        detentHit = true
+    }
+
     public func beginWindowDrag(_ id: WindowID, at p: CGPoint) {
         pointer = p
         guard tree != nil, let b = system.bounds(of: id) else { return }
@@ -161,9 +200,13 @@ public final class Engine {
         pointer = p
         switch drag {
         case .divider(let d):
-            let ratio = d.axis == .horizontal
+            var ratio = d.axis == .horizontal
                 ? (p.x - d.parent.minX - Metrics.gap / 2) / max(1, d.parent.width - Metrics.gap)
                 : (p.y - d.parent.minY - Metrics.gap / 2) / max(1, d.parent.height - Metrics.gap)
+            let length = (d.axis == .horizontal ? d.parent.width : d.parent.height) - Metrics.gap
+            let stop = [1.0 / 3, 0.5, 2.0 / 3].first { abs($0 - ratio) * length < Metrics.detent }
+            if let stop { ratio = stop; if !atDetent { detentHit = true } }
+            atDetent = stop != nil
             tree = tree?.settingRatio(ratio, at: d.path[...])
         case .frame(let start, let from):
             let moved = start.offsetBy(dx: p.x - from.x, dy: p.y - from.y)
@@ -178,21 +221,34 @@ public final class Engine {
         defer { drag = nil; magnet.letGo() }
         guard case .window(let id, _, _, true) = drag, let b = system.bounds(of: id) else { return }
         if contains(id) {
-            let others = tree?.removing(id)
+            let next = drop(for: p, holding: id).flatMap { outcome(of: $0, for: id, bounds: b) }
             launch(id, from: b)
-            if let others, let drop = drop(for: p, in: others) {
-                tree = others
-                switch drop {
-                case .tile(let t, let e): tree = others.splitting(t, with: id, at: e)
-                case .frame(let e): tree = others.adding(id, at: e, share: others.ids.count == 1 ? 0.5 : 0.35)
-                }
-            }
-        } else if tree != nil, !ignoresDrag, frame.distance(to: b) <= Metrics.capture, let drop = drop(for: p, in: tree!) {
+            if let next { tree = next.tree }
+        } else if tree != nil, !ignoresDrag, let drop = drop(for: p, holding: id) {
+            let thrown = !(frame.distance(to: b) <= Metrics.capture) && isThrown(b)
+            guard thrown || frame.distance(to: b) <= Metrics.capture else { return }
+            let carry = pointerVelocity
             insert(id, bounds: b, at: drop)
+            if thrown { tiles[id]?.push(carry * 0.6) }
         }
     }
 
-    private func drop(for p: CGPoint, in tree: Node) -> Drop? {
+    /// Would the window reach the frame if it kept going for a moment?
+    private func isThrown(_ b: CGRect) -> Bool {
+        guard pointerVelocity.length > Metrics.throwSpeed else { return false }
+        return stride(from: 0.2, through: 1, by: 0.2).contains {
+            frame.distance(to: b.moved(pointerVelocity * (Metrics.throwTime * $0))) <= Metrics.capture / 2
+        }
+    }
+
+    private func drop(for p: CGPoint, holding id: WindowID) -> Drop? {
+        guard let whole = self.tree else { return nil }
+        if whole.ids.contains(id) {
+            for (other, r) in whole.rects(in: content, gap: Metrics.gap) where other != id {
+                if r.insetBy(dx: r.width * 0.28, dy: r.height * 0.28).contains(p) { return .swap(other) }
+            }
+        }
+        guard let tree = whole.removing(id) else { return nil }
         let onBorder = !frame.insetBy(dx: 30, dy: 30).contains(p)
         if onBorder || tree.ids.count == 1 { return .frame(frame.nearestEdge(to: p)) }
         let hit = tree.rects(in: content, gap: Metrics.gap).min {
@@ -214,6 +270,7 @@ public final class Engine {
             tiles[id]?.snap(to: b)
         } else if !frame.insetBy(dx: -Metrics.tear, dy: -Metrics.tear).contains(pointer) {
             remove(id)
+            cameLoose = true
         }
     }
 
@@ -221,6 +278,15 @@ public final class Engine {
 
     public func tick(_ dt: CGFloat) -> Scene {
         updateWindowDrag()
+
+        if dt > 0 {
+            if drag != nil, let last = lastPointer {
+                let v = CGVector(dx: (pointer.x - last.x) / dt, dy: (pointer.y - last.y) / dt)
+                pointerVelocity = pointerVelocity + (v - pointerVelocity) * min(1, dt * 28)
+            } else { pointerVelocity = .zero }
+            lastPointer = drag == nil ? nil : pointer
+        }
+        let wasTouching = magnet.isTouching
 
         var held: WindowID?, raw: CGRect?
         if case .window(let id, let start, let grab, true) = drag {
@@ -237,6 +303,9 @@ public final class Engine {
         let heldBounds = held.flatMap { system.bounds(of: $0) }
 
         var scene = Scene()
+        scene.detent = detentHit
+        scene.released = cameLoose || (wasTouching && !magnet.isTouching && isNewcomer && !frame.intersects(raw ?? .zero))
+        detentHit = false; cameLoose = false
         if let impact, let heldBounds {
             scene.impact = impact.speed
             hit(impact.speed, impact.direction, from: heldBounds, skipping: held)
@@ -244,10 +313,22 @@ public final class Engine {
 
         var near: CGFloat = 0
         var pendingDrop: Drop?
-        if let tree, let held, let b = heldBounds, !ignoresDrag, ids != [held] {
+        if tree != nil, let held, let b = heldBounds, !ignoresDrag, ids != [held] {
             near = max(0, 1 - frame.distance(to: b) / Metrics.reach)
-            if near > 0, let rest = contains(held) ? tree.removing(held) : tree { pendingDrop = drop(for: pointer, in: rest) }
-        }
+            if near > 0 { pendingDrop = drop(for: pointer, holding: held) }
+
+            if frame.distance(to: b) <= Metrics.capture, let pendingDrop, let next = outcome(of: pendingDrop, for: held, bounds: b),
+               let slot = next.tree.rects(in: next.frame.insetBy(dx: Metrics.rim, dy: Metrics.rim), gap: Metrics.gap)[held] {
+                if landing == nil || landingFade.value < 0.02 { landing = spring(slot.insetBy(dx: 18, dy: 18), 380, 30) }
+                landing?.target = slot
+                landingFade.target = 1
+            } else { landingFade.target = 0 }
+        } else { landingFade.target = 0 }
+        landing?.step(dt)
+        landingFade.step(dt)
+        if landingFade.isSettled, landingFade.value == 0 { landing = nil }
+        scene.landing = landing?.value
+        scene.landingOpacity = min(1, max(0, landingFade.value))
 
         for i in ripples.indices { ripples[i].delay -= dt }
         for r in ripples where r.delay <= 0 { tiles[r.id]?.knock(r.kick) }

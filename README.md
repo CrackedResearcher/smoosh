@@ -23,8 +23,12 @@ macOS asks for Accessibility access, which it needs to move other apps' windows.
 | Same, from anywhere in the window | Option + right-click |
 | Same, from the keyboard | Control + Option + J |
 | Add a window | Drag it close to the frame and let go |
+| Throw a window in | Flick it towards the frame and let go |
+| Swap two tiles | Drop one onto the middle of the other |
 | Drag past without joining | Hold Option |
-| Resize neighbours | Drag the gap between them |
+| Resize neighbours | Drag the gap between them. It clicks into halves and thirds |
+| Make neighbours equal | Double-click the gap |
+| Turn sounds off | Menu bar icon, then "Sounds" |
 | Move the whole frame | Drag its glass edge |
 | Take a window out | Drag it well outside the frame, or use the right-click menu |
 
@@ -34,6 +38,7 @@ The app is signed for your Mac only. After a rebuild, macOS may want Accessibili
 
 - `Magnet.swift`: two bodies attract with an inverse-square pull while springs hold them back. That gives a tipping point: windows lean, then snap shut, and need a longer tug to separate. Momentum is shared on impact.
 - `Engine.swift`: an impact squashes the glass and ripples through the tiles, nearest first.
+- `Feel.swift`: the sounds and trackpad taps.
 - `Layout.swift`: the split tree that decides where windows go.
 - `Stage.swift`: draws the glass. macOS melts nearby pieces together.
 

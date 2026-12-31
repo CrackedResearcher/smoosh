@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Turn on Accessibility access", #selector(askForAccess))
         }
         menu.addItem(.separator())
+        add("Sounds", #selector(toggleSound))
+        menu.items.last?.state = Feel.soundOn ? .on : .off
         add("Play demo", #selector(openDemo))
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "Quit JellyTile", action: #selector(NSApplication.terminate), keyEquivalent: "q")
@@ -45,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggle() { live.toggleFrontWindow() }
+    @objc private func toggleSound() { Feel.soundOn.toggle() }
     @objc private func releaseAll() { live.stage.releaseAll() }
 
     @objc private func askForAccess() {

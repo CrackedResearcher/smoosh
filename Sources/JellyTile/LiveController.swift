@@ -53,7 +53,8 @@ final class LiveController: NSObject {
             switch desktop.hit(p, stage: stage) {
             case .glass:
                 onGlass = true
-                stage.engine.beginGlassDrag(at: p); stage.wake()
+                if event.getIntegerValueField(.mouseEventClickState) == 2 { stage.engine.evenOut(at: p) } else { stage.engine.beginGlassDrag(at: p) }
+                stage.wake()
                 return true
             case .window(let w):
                 dragging = w.id
