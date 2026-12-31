@@ -1,5 +1,5 @@
 import AppKit
-import JellyCore
+import SmooshCore
 
 /// Accessibility and CoreGraphics measure from the top-left; AppKit from the bottom-left.
 func flip(_ r: CGRect) -> CGRect {
@@ -60,7 +60,7 @@ final class GlassPanel: NSPanel {
 
     func show(_ scene: Scene) {
         guard let f = scene.frame else { orderOut(nil); return }
-        let screenFrame = JellyTile.screen(for: f).frame
+        let screenFrame = Smoosh.screen(for: f).frame
         if frame != screenFrame { setFrame(screenFrame, display: false) }
         let origin = flip(screenFrame).origin
         func local(_ r: CGRect) -> CGRect { r.offsetBy(dx: -origin.x, dy: -origin.y) }
@@ -90,7 +90,6 @@ final class GlassPanel: NSPanel {
     }
 }
 
-/// A soft light over the spot where the held window will land.
 final class LandingHint: NSPanel {
     private let glow = CALayer()
 
@@ -177,7 +176,6 @@ final class Stage: NSObject {
     }
 }
 
-/// The right-click menu, shared by real windows and the demo.
 final class FrameMenu: NSObject {
     private let stage: Stage
     private var target: WindowID = 0

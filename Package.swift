@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "JellyTile",
+    name: "Smoosh",
     platforms: [.macOS(.v26)],
     targets: [
-        .target(name: "JellyCore"),
-        .executableTarget(name: "JellyTile", dependencies: ["JellyCore"]),
-        .testTarget(name: "JellyCoreTests", dependencies: ["JellyCore"]),
+        .target(name: "SmooshCore"),
+        .executableTarget(name: "Smoosh", dependencies: ["SmooshCore"]),
+        .testTarget(name: "SmooshCoreTests", dependencies: ["SmooshCore"]),
     ],
     swiftLanguageModes: [.v5]
 )

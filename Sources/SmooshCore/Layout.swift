@@ -104,7 +104,6 @@ public indirect enum Node: Equatable, Sendable {
 public enum Drop: Equatable, Sendable {
     case frame(Edge)
     case tile(WindowID, Edge)
-    /// Trade places with this tile.
     case swap(WindowID)
 }
 
@@ -122,14 +121,12 @@ extension CGRect {
         hypot(max(0, max(o.minX - maxX, minX - o.maxX)), max(0, max(o.minY - maxY, minY - o.maxY)))
     }
 
-    /// Moves (and if needed shrinks) the rect so it sits inside `area`.
     public func fitted(in area: CGRect) -> CGRect {
         let w = min(width, area.width), h = min(height, area.height)
         return CGRect(x: min(max(minX, area.minX), area.maxX - w),
                       y: min(max(minY, area.minY), area.maxY - h), width: w, height: h)
     }
 
-    /// Pushes one side outwards (positive) or inwards (negative).
     public func extended(_ edge: Edge, by d: CGFloat) -> CGRect {
         switch edge {
         case .left: CGRect(x: minX - d, y: minY, width: max(1, width + d), height: height)

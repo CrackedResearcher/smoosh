@@ -1,5 +1,5 @@
 import AppKit
-import JellyCore
+import SmooshCore
 import SwiftUI
 
 /// A stand-in app window. It is a real window, so the glass behaves exactly as it does with other apps.
@@ -94,8 +94,6 @@ final class Demo: Desktop {
         return p
     }
 
-    // MARK: Desktop
-
     let movesHeldWindow = true
     func bounds(of id: WindowID) -> CGRect? { windows.first { $0.id == id }?.bounds }
     func setBounds(_ r: CGRect, of id: WindowID) { windows.first { $0.id == id }?.setFrame(flip(r), display: true) }
@@ -117,8 +115,6 @@ final class Demo: Desktop {
         (windows + [backdrop, cursor]).forEach { $0?.orderOut(nil) }
         onClose()
     }
-
-    // MARK: Walkthrough
 
     private func reset() {
         script?.cancel()
@@ -214,13 +210,10 @@ final class Demo: Desktop {
 
     func finished() async { await script?.value }
 
-    /// Prints where everything ended up, for `--demo --check`.
     var report: String {
         "frame \(stage.engine.frame)\n" + windows.map { "\($0.id): \($0.bounds) tiled=\(stage.engine.contains($0.id))" }.joined(separator: "\n")
     }
 }
-
-// MARK: - Demo artwork
 
 @Observable final class Caption { var text = "" }
 
@@ -304,7 +297,7 @@ struct MusicApp: View {
 struct TerminalApp: View {
     var body: some View {
         Chrome(title: "Terminal", bar: Color(red: 0.07, green: 0.10, blue: 0.13), ink: .white.opacity(0.7)) {
-            Text("~/jellytile $ swift test\nBuild complete\n8 tests passed\n~/jellytile $ ▍")
+            Text("~/smoosh $ swift test\nBuild complete\n8 tests passed\n~/smoosh $ ▍")
                 .font(.system(size: 14, design: .monospaced)).lineSpacing(5)
                 .foregroundStyle(Color(red: 0.62, green: 0.90, blue: 0.80)).padding(18)
         }

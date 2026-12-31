@@ -1,6 +1,6 @@
 import AppKit
 import ApplicationServices
-import JellyCore
+import SmooshCore
 
 // Private but long-stable: the only way to match an Accessibility window to its window number.
 @_silgen_name("_AXUIElementGetWindow")
@@ -33,7 +33,7 @@ struct WindowInfo {
 /// Moves one app's window off the main thread. Slow apps skip steps instead of holding up the animation.
 private final class Mover {
     let element: AXUIElement
-    private let queue = DispatchQueue(label: "jellytile.mover", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "smoosh.mover", qos: .userInteractive)
     private let lock = NSLock()
     private var next: CGRect?
     private var running = false
@@ -91,7 +91,6 @@ final class LiveDesktop: Desktop {
         return NSRunningApplication(processIdentifier: info.pid)?.isHidden == true || mover(for: id)?.isMinimized == true
     }
 
-    /// Whether this is a normal window that lets us move and resize it.
     func canTile(_ id: WindowID) -> Bool {
         guard let e = mover(for: id)?.element else { return false }
         var ok: DarwinBoolean = false

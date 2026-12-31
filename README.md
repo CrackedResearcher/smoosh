@@ -1,4 +1,4 @@
-# JellyTile
+# Smoosh
 
 A tiling window manager for macOS where windows pull each other in like magnets, held together by glass.
 
@@ -7,13 +7,13 @@ Needs macOS 26 or later (it uses Apple's Liquid Glass) and the Swift 6.2 tools o
 ## Try the demo
 
     scripts/build-app.sh
-    open -n dist/JellyTile.app --args --demo
+    open -n dist/Smoosh.app --args --demo
 
 The demo uses its own stand-in windows and needs no permissions. After the short walkthrough you can drag everything yourself. Press "Close demo" to leave.
 
 ## Use it with your own windows
 
-    open dist/JellyTile.app
+    open dist/Smoosh.app
 
 macOS asks for Accessibility access, which it needs to move other apps' windows. The app then lives in the menu bar.
 

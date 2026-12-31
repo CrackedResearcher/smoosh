@@ -1,8 +1,8 @@
 import AppKit
 import AVFoundation
-import JellyCore
+import SmooshCore
 
-/// Sound and trackpad taps. Sounds are made in code, so there are no audio files to ship.
+/// Sound and trackpad taps. Sounds are synthesised, so the bundle has no audio files.
 final class Feel {
     static let shared = Feel()
     static var soundOn: Bool {
@@ -11,12 +11,10 @@ final class Feel {
     }
 
     private var lastPlayed: CFTimeInterval = 0
-    /// A low, damped thump: two soft bodies meeting.
     private let thunk = Feel.player(seconds: 0.16) { t in
         let pitch = 92 + 90 * exp(-t * 45)
         return sin(2 * .pi * pitch * t) * exp(-t * 30) + 0.25 * sin(2 * .pi * 410 * t) * exp(-t * 90)
     }
-    /// A small rising blip, like a bubble letting go.
     private let pop = Feel.player(seconds: 0.09) { t in
         sin(2 * .pi * (260 * t + 2600 * t * t)) * exp(-t * 48)
     }

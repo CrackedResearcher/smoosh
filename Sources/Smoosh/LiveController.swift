@@ -1,8 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
-import JellyCore
+import SmooshCore
 
-/// Watches the mouse and turns it into frame actions on real windows.
 final class LiveController: NSObject {
     let desktop = LiveDesktop()
     let stage: Stage
@@ -42,7 +41,7 @@ final class LiveController: NSObject {
         stage.engine.contains(w.id) ? stage.remove(w.id) : stage.add(w.id)
     }
 
-    /// Returns true when the click belonged to us and the app underneath should not see it.
+    /// Returns true to swallow the event.
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
         let p = event.location
         switch type {

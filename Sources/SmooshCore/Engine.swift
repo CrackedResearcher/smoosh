@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// What the engine needs from the outside world. Real apps and the demo both implement this.
+/// Implemented by both real apps and the demo.
 public protocol WindowSystem: AnyObject {
     func bounds(of id: WindowID) -> CGRect?
     func setBounds(_ r: CGRect, of id: WindowID)
@@ -22,7 +22,6 @@ public struct Scene: Equatable, Sendable {
     public var landingOpacity: CGFloat = 0
     /// The gap being dragged just clicked into a half or a third.
     public var detent = false
-    /// A window just came loose.
     public var released = false
 }
 
@@ -52,7 +51,6 @@ public final class Engine {
     public private(set) var tree: Node?
     public private(set) var frame: CGRect = .zero
     public var reduceMotion = false
-    /// While true, a dragged window ignores the frame.
     public var ignoresDrag = false
 
     private let system: WindowSystem
@@ -88,8 +86,6 @@ public final class Engine {
         RectSpring(r, stiffness: stiffness, damping: reduceMotion ? 2 * stiffness.squareRoot() : damping)
     }
 
-    // MARK: Commands
-
     public func add(_ id: WindowID) {
         guard !contains(id), let b = system.bounds(of: id) else { return }
         guard let tree else {
@@ -115,7 +111,6 @@ public final class Engine {
 
     public func dissolve() { ids.forEach(remove) }
 
-    /// The layout that results from dropping a window, used both for the hint and the real thing.
     private func outcome(of drop: Drop, for id: WindowID, bounds b: CGRect) -> (tree: Node, frame: CGRect)? {
         guard let tree else { return nil }
         if tree.ids.contains(id) {
@@ -168,8 +163,6 @@ public final class Engine {
         }
     }
 
-    // MARK: Pointer
-
     /// True when the point is on bare glass: the rim or a gap between tiles.
     public func isGlass(at p: CGPoint) -> Bool {
         guard let tree, frame.contains(p) else { return false }
@@ -182,7 +175,6 @@ public final class Engine {
         drag = bar.map(Drag.divider) ?? .frame(start: frame, from: p)
     }
 
-    /// Double-clicking a gap makes both sides equal.
     public func evenOut(at p: CGPoint) {
         guard let bar = tree?.dividers(in: content, gap: Metrics.gap).first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(p) }) else { return }
         tree = tree?.settingRatio(0.5, at: bar.path[...])
@@ -233,7 +225,6 @@ public final class Engine {
         }
     }
 
-    /// Would the window reach the frame if it kept going for a moment?
     private func isThrown(_ b: CGRect) -> Bool {
         guard pointerVelocity.length > Metrics.throwSpeed else { return false }
         return stride(from: 0.2, through: 1, by: 0.2).contains {
@@ -257,7 +248,7 @@ public final class Engine {
         return hit.map { .tile($0.key, $0.value.nearestEdge(to: p)) }
     }
 
-    /// Works out whether the held window is really being moved, and tears it loose if pulled far enough.
+    /// A press only counts as a move once the origin shifts and the size does not; otherwise it is a click or a resize.
     private func updateWindowDrag() {
         guard case .window(let id, let start, let grab, var moving) = drag, let b = system.bounds(of: id) else { return }
         if !moving, abs(b.width - start.width) < 1, abs(b.height - start.height) < 1,
@@ -265,7 +256,6 @@ public final class Engine {
         drag = .window(id, start: start, grab: grab, moving: moving)
         guard moving, contains(id) else { return }
         if ids.count == 1 {
-            // The only tile carries its frame along.
             frame = b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim)
             tiles[id]?.snap(to: b)
         } else if !frame.insetBy(dx: -Metrics.tear, dy: -Metrics.tear).contains(pointer) {
@@ -273,8 +263,6 @@ public final class Engine {
             cameLoose = true
         }
     }
-
-    // MARK: Animation
 
     public func tick(_ dt: CGFloat) -> Scene {
         updateWindowDrag()

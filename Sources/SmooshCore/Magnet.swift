@@ -78,7 +78,6 @@ struct Magnet {
             let g = raw.moved(held).gap(to: frame.moved(home))
             let depth = Magnet.contact - (g.dot(normal))
             if depth > 0, raw.gap(to: frame).length > 0 {
-                // Share the correction and the momentum by mass.
                 let share = Magnet.massRatio / (1 + Magnet.massRatio)
                 held = held - normal * (depth * (1 - share))
                 home = home + normal * (depth * share)

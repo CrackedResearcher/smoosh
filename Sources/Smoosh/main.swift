@@ -13,7 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        status.button?.image = NSImage(systemSymbolName: "rectangle.split.2x1.fill", accessibilityDescription: "JellyTile")
+        status.button?.image = NSImage(systemSymbolName: "rectangle.split.2x1.fill", accessibilityDescription: "Smoosh")
         status.menu = NSMenu()
         status.menu?.delegate = self
         if !live.start() { askForAccess() }
@@ -23,7 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Waits for the walkthrough to end, then reports the layout and the CPU used while nothing moves.
     private func checkDemo() {
         func cpu() -> Double {
             var u = rusage(); getrusage(RUSAGE_SELF, &u)
@@ -57,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.items.last?.state = Feel.soundOn ? .on : .off
         add("Play demo", #selector(openDemo))
         menu.addItem(.separator())
-        let quit = menu.addItem(withTitle: "Quit JellyTile", action: #selector(NSApplication.terminate), keyEquivalent: "q")
+        let quit = menu.addItem(withTitle: "Quit Smoosh", action: #selector(NSApplication.terminate), keyEquivalent: "q")
         quit.target = NSApp
     }
 

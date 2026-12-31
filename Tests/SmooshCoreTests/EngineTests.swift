@@ -1,6 +1,6 @@
 import CoreGraphics
 import Testing
-@testable import JellyCore
+@testable import SmooshCore
 
 final class FakeWindows: WindowSystem {
     var all: [WindowID: CGRect]
@@ -18,7 +18,6 @@ func settle(_ e: Engine) -> Scene {
     return s
 }
 
-/// Moves a window as a person would: in steps, holding a point on its title bar.
 func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
     let start = w.all[id]!, grab = CGPoint(x: start.midX, y: start.minY + 14)
     e.beginWindowDrag(id, at: grab)
@@ -175,7 +174,6 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         return e
     }
 
-    /// Moves window 2 left by `distance` in `steps` frames, then lets go.
     private func fling(_ distance: CGFloat, steps: Int) -> Engine {
         let e = Engine(system: w)
         e.add(1); settle(e)
