@@ -16,8 +16,12 @@ enum Prefs {
 
 enum SetupStore {
     static var all: [Setup] {
-        get { read("setups") ?? [] }
-        set { write(newValue, "setups") }
+        get { UserDefaults.standard.data(forKey: "setups").map { Setup.list(from: $0).setups } ?? [] }
+        set {
+            let d = UserDefaults.standard
+            if let old = d.data(forKey: "setups"), Setup.list(from: old).damaged { d.set(old, forKey: "setupsBackup") }
+            write(newValue, "setups")
+        }
     }
     static var last: Setup? {
         get { read("lastFrame") }
@@ -80,7 +84,7 @@ struct SettingsView: View {
                 Section("Saved setups") {
                     ForEach(Array(setups.enumerated()), id: \.offset) { i, s in
                         LabeledContent {
-                            Button("Delete", role: .destructive) { setups.remove(at: i); SetupStore.all = setups; changed() }
+                            Button("Delete", role: .destructive) { SetupStore.all.removeAll { $0.name == s.name }; setups = SetupStore.all; changed() }
                         } label: {
                             Text(s.name)
                             Text(i < 5 ? "⌃⌥\(i + 1)" : "\(s.apps.count) windows")
@@ -96,7 +100,10 @@ struct SettingsView: View {
         .frame(width: 480, height: 640)
         .onChange(of: [pull, wobble, gap]) { Prefs.load(); changed() }
         .onChange(of: focusLight) { changed() }
-        .onReceive(poll) { _ in trusted = AXIsProcessTrusted() }
+        .onReceive(poll) { _ in
+            trusted = AXIsProcessTrusted()
+            if setups != SetupStore.all { setups = SetupStore.all }
+        }
     }
 
     static let shortcuts = [

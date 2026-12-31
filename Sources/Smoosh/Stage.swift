@@ -22,6 +22,8 @@ protocol Desktop: WindowSystem {
     /// Keeps the tiles together in front and slides the glass right underneath them.
     func arrange(glass: NSPanel, tiles: [WindowID], front: WindowID?)
     func focus(_ id: WindowID)
+    /// False while the user is on another Space than these windows.
+    func isShowing(_ ids: [WindowID]) -> Bool
     /// The window the user is working in, in the frame or not.
     func front() -> WindowID?
     func candidates() -> [Candidate]
@@ -152,7 +154,7 @@ final class Stage: NSObject {
     let engine: Engine
     let glass: GlassPanel
     private let hint: LandingHint
-    private let desktop: Desktop
+    private unowned let desktop: Desktop
     private let quickAdd = QuickAdd()
     private var accentOwner: WindowID?
     var onFrameChange: ((Bool) -> Void)?
@@ -183,7 +185,11 @@ final class Stage: NSObject {
         desktop.arrange(glass: glass, tiles: engine.arrangement?.drawOrder ?? [], front: front)
     }
 
+    var isShowing: Bool { engine.arrangement == nil || desktop.isShowing(engine.ids) }
+
     func add(_ id: WindowID) {
+        // One frame at a time: starting one on another Space lets go of the old one.
+        if !isShowing { engine.abandon() }
         engine.add(id)
         glass.show(engine.tick(0))
         arrange(front: id)
@@ -192,6 +198,7 @@ final class Stage: NSObject {
     }
 
     private func offerMore() {
+        guard engine.arrangement != nil else { return }
         let list = desktop.candidates().filter { !engine.contains($0.id) }
         quickAdd.show(list, under: engine.frame) { [weak self] id in
             guard let self else { return }
@@ -236,6 +243,7 @@ final class Stage: NSObject {
     }
 
     func perform(_ c: Command) {
+        guard isShowing || c == .toggle else { NSSound.beep(); return }
         defer { wake() }
         if engine.focused == nil { engine.focused = desktop.front().flatMap { engine.contains($0) ? $0 : nil } ?? engine.tree?.ids.first }
         switch c {
@@ -256,6 +264,14 @@ final class Stage: NSObject {
             arrange(front: engine.tree?.ids.first)
         case .setup: break
         }
+    }
+
+    func screensChanged() {
+        // The link belongs to a display that may be gone.
+        link?.invalidate(); link = nil
+        engine.cancelDrag()
+        engine.refit()
+        if engine.arrangement != nil { wake() }
     }
 
     func close() { link?.invalidate(); link = nil; glass.orderOut(nil); hint.orderOut(nil); quickAdd.close() }

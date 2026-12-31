@@ -98,6 +98,7 @@ final class Demo: Desktop {
     private let looks: [(name: String, symbol: String, color: NSColor)] = [
         ("Notes", "note.text", .systemYellow), ("Music", "music.note", .systemPink), ("Terminal", "terminal", .systemTeal)]
 
+    func isShowing(_ ids: [WindowID]) -> Bool { true }
     func focus(_ id: WindowID) { top = id; windows.first { $0.id == id }?.orderFrontRegardless() }
     func front() -> WindowID? { top }
     func candidates() -> [Candidate] {

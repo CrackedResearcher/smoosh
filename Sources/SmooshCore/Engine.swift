@@ -70,7 +70,7 @@ public final class Engine {
     public var reduceMotion = false
     public var ignoresDrag = false
 
-    private let system: WindowSystem
+    private unowned let system: WindowSystem
     private var tiles: [WindowID: RectSpring] = [:]
     private var glass: RectSpring?
     private var skirtOwner: WindowID?
@@ -88,6 +88,7 @@ public final class Engine {
     private var origins: [WindowID: CGRect] = [:]
     private var minimums: [WindowID: CGSize] = [:]
     private var refusal: [WindowID: CGFloat] = [:]
+    private var firstAnswer: [WindowID: CGSize] = [:]
     private var history: [Snapshot] = []
     private var ring: RectSpring?
     private var fade = Spring(1, stiffness: 300, damping: 34)
@@ -150,7 +151,7 @@ public final class Engine {
         guard !contains(id), let b = system.bounds(of: id) else { return }
         remember()
         guard let arrangement else {
-            origins[id] = origins[id] ?? b
+            origins[id] = leaving[id]?.target ?? b
             open(at: b, frame: b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim).fitted(in: system.area(for: b)))
             self.arrangement = Arrangement(.leaf(id))
             tiles[id] = spring(b, 300, 26)
@@ -380,7 +381,6 @@ public final class Engine {
 
     public func beginWindowDrag(_ id: WindowID, at p: CGPoint) {
         pointer = p
-        leaving[id] = nil
         guard arrangement != nil, let b = system.bounds(of: id) else { return }
         magnet.letGo()
         if contains(id) { focused = id }
@@ -428,15 +428,40 @@ public final class Engine {
             if next != nil { remember(); zoomed = nil }
             launch(id, from: b)
             if let next { arrangement = next.0 }
-        } else if arrangement != nil, !ignoresDrag, let drop = drop(for: p, holding: id) {
+        } else {
+            let home = origins.removeValue(forKey: id) ?? start
+            guard arrangement != nil, !ignoresDrag, let drop = drop(for: p, holding: id) else { return }
             let thrown = !(frame.distance(to: b) <= Metrics.capture) && isThrown(b)
             guard thrown || frame.distance(to: b) <= Metrics.capture else { return }
             let carry = pointerVelocity
             remember()
-            origins[id] = origins[id] ?? start
+            origins[id] = home
             insert(id, bounds: b, at: drop)
             if thrown { tiles[id]?.push(carry * 0.6) }
         }
+    }
+
+    /// Lets go without dropping, for when the system never tells us the button came up.
+    public func cancelDrag() {
+        if case .window(let id, _, _, true) = drag, contains(id), let b = system.bounds(of: id) { launch(id, from: b) }
+        drag = nil
+        ignoresDrag = false
+        magnet.letGo()
+    }
+
+    /// Brings the frame back into view after displays change.
+    public func refit() {
+        guard arrangement != nil else { return }
+        frame = frame.fitted(in: system.area(for: frame))
+        minimums = [:]
+    }
+
+    /// Drops the frame and leaves every window where it is.
+    public func abandon() {
+        guard arrangement != nil else { return }
+        cancelDrag()
+        remember()
+        for id in ids { detach(id, sendHome: false) }
     }
 
     private func isThrown(_ b: CGRect) -> Bool {
@@ -449,6 +474,8 @@ public final class Engine {
     private func drop(for p: CGPoint, holding id: WindowID) -> Drop? {
         guard let arrangement else { return nil }
         let isTile = arrangement.ids.contains(id)
+        // The other tiles are out of sight behind a zoomed one, so nothing can be aimed at them.
+        if zoomed != nil { return isTile ? nil : .frame(frame.nearestEdge(to: p)) }
         let rects = leafRects
         for (leaf, r) in rects where leaf != id && r.contains(p) {
             if p.y < r.minY + Metrics.titleBar { return .stack(leaf) }
@@ -468,7 +495,11 @@ public final class Engine {
     private func updateWindowDrag() {
         guard case .window(let id, let start, let grab, var moving) = drag, let b = system.bounds(of: id) else { return }
         let sameSize = abs(b.width - start.width) < 1 && abs(b.height - start.height) < 1
-        if !moving, sameSize, hypot(b.minX - start.minX, b.minY - start.minY) > 4 { moving = true }
+        if !moving, sameSize, hypot(b.minX - start.minX, b.minY - start.minY) > 4, hypot(pointer.x - grab.x, pointer.y - grab.y) > 2 {
+            moving = true
+            // Caught in mid-flight: remember where it was heading.
+            if let flight = leaving.removeValue(forKey: id) { origins[id] = flight.target }
+        }
         drag = .window(id, start: start, grab: grab, moving: moving)
         guard contains(id) else { return }
         if !moving {
@@ -511,9 +542,13 @@ public final class Engine {
     private func learnMinimum(_ id: WindowID, wanted: CGRect, actual: CGRect, dt: CGFloat) -> Bool {
         let waited = (refusal[id] ?? 0) + dt
         refusal[id] = waited
-        // Slow apps need a moment before a mismatch means "no".
-        if waited > 0.6, waited - dt <= 0.6, let arrangement {
-            let tooWide = actual.width > wanted.width + 8, tooTall = actual.height > wanted.height + 8
+        // Slow apps need a moment before a mismatch means "no", so it takes the same answer twice.
+        if waited > 0.6, waited - dt <= 0.6 { firstAnswer[id] = actual.size }
+        if waited > 0.95, waited - dt <= 0.95, firstAnswer.removeValue(forKey: id) == actual.size, let arrangement {
+            // A window that fills the screen is maximised, not picky.
+            let area = system.area(for: frame)
+            let tooWide = actual.width > wanted.width + 8 && actual.width < area.width * 0.85
+            let tooTall = actual.height > wanted.height + 8 && actual.height < area.height * 0.85
             if tooWide || tooTall {
                 var m = minimums[id] ?? .zero
                 if tooWide { m.width = actual.width }
@@ -638,7 +673,11 @@ public final class Engine {
                     tiles[id]!.setFeel(stiffness: 300, damping: calm.left.damping)
                 }
                 let now = tiles[id]!.value.moved(magnet.home).rounded
-                guard let actual = system.bounds(of: id), !actual.isClose(to: now, within: 0.5) else { refusal[id] = nil; continue }
+                guard let actual = system.bounds(of: id), !actual.isClose(to: now, within: 0.5) else {
+                    refusal[id] = nil
+                    if let m = minimums[id], now.width < m.width - 1 || now.height < m.height - 1 { minimums[id] = nil }
+                    continue
+                }
                 if !tiles[id]!.isSettled || !magnet.isSettled { refusal[id] = nil; system.setBounds(now, of: id) }
                 else if learnMinimum(id, wanted: now, actual: actual, dt: dt) { system.setBounds(now, of: id) }
             }

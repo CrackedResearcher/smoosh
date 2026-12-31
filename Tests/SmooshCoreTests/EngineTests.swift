@@ -350,4 +350,75 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         settle(e2)
         #expect(w2.all[11] == layout[1] && w2.all[12] == layout[2] && w2.all[13] == layout[3])
     }
+
+    @Test func nudgingAZoomedWindowKeepsTheLayout() {
+        let e = pair(), layout = w.all, before = e.arrangement
+        e.focused = 1
+        e.toggleZoom(); settle(e)
+        dragWindow(1, by: CGVector(dx: 10, dy: 3), e, w); settle(e)
+        #expect(e.arrangement == before)
+        if e.zoomed != nil { e.toggleZoom() }
+        settle(e)
+        #expect(w.all == layout)
+    }
+
+    @Test func aLostMouseUpRecovers() {
+        let e = pair(), layout = w.all
+        e.beginWindowDrag(2, at: CGPoint(x: w.all[2]!.midX, y: w.all[2]!.minY + 14))
+        w.all[2]!.origin.x += 30
+        e.movePointer(to: CGPoint(x: w.all[2]!.midX, y: w.all[2]!.minY + 14)); _ = e.tick(1 / 120)
+        e.cancelDrag(); settle(e)
+        #expect(e.isIdle && w.all == layout)
+    }
+
+    @Test func aWindowClosingMidDragIsHarmless() {
+        let e = pair()
+        e.beginWindowDrag(2, at: CGPoint(x: w.all[2]!.midX, y: w.all[2]!.minY + 14))
+        w.all[2] = nil
+        _ = e.tick(1 / 120)
+        e.endDrag(at: .zero)
+        e.remove(2); settle(e)
+        #expect(e.ids == [1] && e.isIdle)
+    }
+
+    @Test func aMaximisedWindowDoesNotSquashItsNeighbour() {
+        let e = pair(), width = w.all[1]!.width, frame = e.frame
+        w.minimums[2] = CGSize(width: 1500, height: 900)
+        w.all[2] = CGRect(x: 0, y: 30, width: 1500, height: 900)
+        settle(e)
+        #expect(e.frame == frame && w.all[1]!.width == width)
+    }
+
+    @Test func windowsInFlightKeepTheirHome() {
+        let start = w.all, e = pair()
+        func midFlight() {
+            e.dissolve()
+            for _ in 0..<12 { _ = e.tick(1 / 120) }
+            #expect(w.all[2] != start[2])
+        }
+        midFlight()
+        let p = CGPoint(x: w.all[2]!.midX, y: w.all[2]!.minY + 14)
+        e.beginWindowDrag(2, at: p); e.endDrag(at: p); settle(e)
+        #expect(w.all[2] == start[2], "a click does not strand it")
+
+        e.undo(); settle(e)
+        midFlight()
+        e.add(2); settle(e)
+        e.dissolve(); settle(e)
+        #expect(w.all[2] == start[2], "joining again mid-flight keeps the real home")
+    }
+
+    @Test func leavingAFrameBehindMovesNothing() {
+        let e = pair(), layout = w.all
+        e.abandon(); settle(e)
+        #expect(e.ids.isEmpty && w.all == layout && e.isIdle)
+    }
+
+    @Test func oneDamagedSetupDoesNotHideTheRest() throws {
+        let good = Setup(name: "A", frame: .zero, arrangement: Arrangement(.leaf(1))) { _ in .init(bundle: "a", title: "") }!
+        let json = String(decoding: try JSONEncoder().encode([good]), as: UTF8.self)
+        let mixed = Setup.list(from: Data((json.dropLast() + ",{\"name\":5}]").utf8))
+        #expect(mixed.setups == [good] && mixed.damaged)
+        #expect(!Setup.list(from: Data(json.utf8)).damaged)
+    }
 }

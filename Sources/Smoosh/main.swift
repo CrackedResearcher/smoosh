@@ -108,7 +108,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate()
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
-        if !live.saveSetup(named: name.isEmpty ? "Setup \(SetupStore.all.count + 1)" : name) { NSSound.beep() }
+        let used = Set(SetupStore.all.map(\.name))
+        let free = (1...).lazy.map { "Setup \($0)" }.first { !used.contains($0) }!
+        if !live.saveSetup(named: name.isEmpty ? free : name) { NSSound.beep() }
         updateKeys()
     }
 

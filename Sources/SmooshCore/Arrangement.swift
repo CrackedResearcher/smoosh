@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// The split tree plus stacks. A tree leaf is the visible window of its stack; the others sit hidden behind it.
 public struct Arrangement: Equatable, Codable, Sendable {
@@ -111,5 +112,16 @@ public struct Setup: Codable, Equatable, Sendable {
         for id in arrangement.ids { if let a = describe(id) { index[id] = WindowID(apps.count); apps.append(a) } }
         guard let a = arrangement.renaming({ index[$0] }) else { return nil }
         self.name = name; self.frame = frame; self.apps = apps; self.arrangement = a
+    }
+
+    /// Reads a saved list, skipping entries it cannot understand instead of losing them all.
+    public static func list(from data: Data) -> (setups: [Setup], damaged: Bool) {
+        struct Lossy: Decodable {
+            let value: Setup?
+            init(from d: Decoder) { value = try? Setup(from: d) }
+        }
+        guard let all = try? JSONDecoder().decode([Lossy].self, from: data) else { return ([], true) }
+        let good = all.compactMap(\.value)
+        return (good, good.count != all.count)
     }
 }

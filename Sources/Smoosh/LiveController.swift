@@ -10,7 +10,8 @@ final class LiveController: NSObject {
     private var onGlass = false
     private var swallowRightUp = false
     private var isOpening = false
-    private var lastSaved: Arrangement?
+    private var lastSaved: (Arrangement, CGRect)?
+    private var missing: Set<WindowID> = []
 
     override init() {
         stage = Stage(desktop: desktop)
@@ -38,6 +39,10 @@ final class LiveController: NSObject {
                 self.stage.syncFocus()
                 if let id = self.stage.engine.focused { self.stage.arrange(front: id) }
             }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reset()
+            self?.stage.screensChanged()
         }
         Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in self?.housekeeping() }
         return true
@@ -70,15 +75,19 @@ final class LiveController: NSObject {
         let p = event.location
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            // The button may have come up while we were cut off.
+            reset()
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .leftMouseDown:
-            guard !stage.engine.ids.isEmpty else { return false }
+            reset()
+            guard !stage.engine.ids.isEmpty, stage.isShowing else { return false }
             switch desktop.hit(p, stage: stage) {
             case .glass:
                 onGlass = true
                 stage.glassDown(at: p, clicks: Int(event.getIntegerValueField(.mouseEventClickState)))
                 return true
             case .window(let w):
+                guard stage.engine.contains(w.id) || desktop.canTile(w.id) else { return false }
                 dragging = w.id
                 stage.engine.beginWindowDrag(w.id, at: p); stage.wake()
             case .nothing: break
@@ -92,6 +101,7 @@ final class LiveController: NSObject {
         case .leftMouseUp:
             guard onGlass || dragging != nil else { return false }
             nudge(event)
+            stage.engine.ignoresDrag = event.flags.contains(.maskAlternate)
             stage.engine.endDrag(at: p); stage.wake()
             let front = dragging, ours = onGlass
             dragging = nil; onGlass = false; stage.engine.ignoresDrag = false
@@ -116,6 +126,12 @@ final class LiveController: NSObject {
         return false
     }
 
+    private func reset() {
+        guard onGlass || dragging != nil else { return }
+        onGlass = false; dragging = nil
+        stage.engine.cancelDrag(); stage.wake()
+    }
+
     /// Shifts the drag by the magnet's offset, so macOS carries the window a little ahead of the hand.
     private func nudge(_ event: CGEvent) {
         let o = stage.engine.heldOffset
@@ -125,9 +141,14 @@ final class LiveController: NSObject {
 
     private func housekeeping() {
         guard dragging == nil, !onGlass, !stage.engine.ids.isEmpty else { return }
-        for id in stage.engine.ids where desktop.isGone(id) { stage.remove(id, sendHome: false) }
+        let visible = stage.isShowing
+        // Seen missing twice in a row, because windows blink out briefly while Spaces slide.
+        let gone = Set(stage.engine.ids.filter { desktop.isGone($0, othersVisible: visible) })
+        for id in gone.intersection(missing) { stage.remove(id, sendHome: false) }
+        missing = gone
+        guard visible else { return }
         stage.syncFocus()
         stage.arrange()
-        if let now = stage.engine.arrangement, now != lastSaved { lastSaved = now; SetupStore.last = snapshot("Last frame") }
+        if let now = stage.engine.arrangement, lastSaved.map({ $0 != (now, stage.engine.frame) }) ?? true { lastSaved = (now, stage.engine.frame); SetupStore.last = snapshot("Last frame") }
     }
 }

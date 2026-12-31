@@ -49,7 +49,8 @@ final class HotKeys {
             if wanted, refs[i] == nil {
                 var ref: EventHotKeyRef?
                 let mods = controlKey | optionKey | (k.shift ? shiftKey : 0)
-                RegisterEventHotKey(UInt32(k.code), UInt32(mods), EventHotKeyID(signature: 0x534D_5348, id: UInt32(i)), GetApplicationEventTarget(), 0, &ref)
+                let status = RegisterEventHotKey(UInt32(k.code), UInt32(mods), EventHotKeyID(signature: 0x534D_5348, id: UInt32(i)), GetApplicationEventTarget(), 0, &ref)
+                if status != noErr { NSLog("Smoosh could not register shortcut %d: %d", i, status) }
                 refs[i] = ref
             } else if !wanted, let ref = refs.removeValue(forKey: i) { UnregisterEventHotKey(ref) }
         }
