@@ -142,10 +142,11 @@ final class LiveDesktop: Desktop {
         NSRunningApplication(processIdentifier: pid)?.activate()
     }
 
+    /// Includes menu bar apps such as Tailscale, which have real windows but no Dock icon.
     private func ordinary() -> [WindowInfo] {
         WindowInfo.onScreen().filter {
             $0.layer == 0 && $0.bounds.width > 120 && $0.bounds.height > 100
-                && NSRunningApplication(processIdentifier: $0.pid)?.activationPolicy == .regular
+                && $0.pid != getpid() && (NSRunningApplication(processIdentifier: $0.pid)?.activationPolicy ?? .prohibited) != .prohibited
         }
     }
 
