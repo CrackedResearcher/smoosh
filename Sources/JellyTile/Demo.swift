@@ -212,6 +212,8 @@ final class Demo: Desktop {
         stage.arrange(front: w.id)
     }
 
+    func finished() async { await script?.value }
+
     /// Prints where everything ended up, for `--demo --check`.
     var report: String {
         "frame \(stage.engine.frame)\n" + windows.map { "\($0.id): \($0.bounds) tiled=\(stage.engine.contains($0.id))" }.joined(separator: "\n")

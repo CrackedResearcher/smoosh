@@ -9,9 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let args = CommandLine.arguments
         if args.contains("--demo") {
             openDemo()
-            if args.contains("--check") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 19) { print(self.demo?.report ?? "closed"); exit(0) }
-            }
+            if args.contains("--check") { checkDemo() }
             return
         }
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -22,6 +20,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // macOS sends no notice when access is switched on, so check until it is.
         Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [live] t in
             if live.isRunning || (AXIsProcessTrusted() && live.start()) { t.invalidate() }
+        }
+    }
+
+    /// Waits for the walkthrough to end, then reports the layout and the CPU used while nothing moves.
+    private func checkDemo() {
+        func cpu() -> Double {
+            var u = rusage(); getrusage(RUSAGE_SELF, &u)
+            return Double(u.ru_utime.tv_sec + u.ru_stime.tv_sec) + Double(u.ru_utime.tv_usec + u.ru_stime.tv_usec) / 1e6
+        }
+        Task { @MainActor in
+            await demo?.finished()
+            try? await Task.sleep(for: .seconds(1.5))
+            let before = cpu(), idle = demo?.stage.engine.isIdle ?? false
+            try? await Task.sleep(for: .seconds(3))
+            print(demo?.report ?? "closed early")
+            print("engine idle: \(idle), idle CPU: \(String(format: "%.1f", (cpu() - before) / 3 * 100))%")
+            exit(0)
         }
     }
 
