@@ -22,6 +22,8 @@ extension CGRect {
 /// The pull follows an inverse-square law while the springs are linear, so there is a tipping point:
 /// outside it the bodies only lean, inside it they snap shut, and separating them takes a longer tug.
 struct Magnet {
+    /// User setting: 1 is the tuned default.
+    static var power: CGFloat = 1
     static let strength: CGFloat = 1.5e7
     static let core: CGFloat = 26          // softens the pull at zero distance
     static let maxPull: CGFloat = 10500     // sets how far you must tug to break contact
@@ -47,7 +49,7 @@ struct Magnet {
         guard gap < reach else { return 0 }
         let raw = strength / ((gap + core) * (gap + core))
         let fade = min(1, (reach - gap) / 40)   // no jolt when entering the field
-        return min(maxPull, raw) * fade
+        return min(maxPull, raw) * fade * power
     }
 
     mutating func letGo() { held = .zero; heldVelocity = .zero; pull = 0; isTouching = false }

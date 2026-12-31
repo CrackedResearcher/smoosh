@@ -72,8 +72,7 @@ final class Demo: Desktop {
         stage.glass.onMouse = { [weak self] type, p, clicks in
             guard let e = self?.stage.engine else { return }
             switch type {
-            case .leftMouseDown where clicks == 2: e.evenOut(at: p)
-            case .leftMouseDown: e.beginGlassDrag(at: p)
+            case .leftMouseDown: self?.stage.glassDown(at: p, clicks: clicks)
             case .leftMouseDragged: e.movePointer(to: p)
             default: e.endDrag(at: p)
             }
@@ -95,6 +94,19 @@ final class Demo: Desktop {
     }
 
     let movesHeldWindow = true
+    private var top: WindowID?
+    private let looks: [(name: String, symbol: String, color: NSColor)] = [
+        ("Notes", "note.text", .systemYellow), ("Music", "music.note", .systemPink), ("Terminal", "terminal", .systemTeal)]
+
+    func focus(_ id: WindowID) { top = id; windows.first { $0.id == id }?.orderFrontRegardless() }
+    func front() -> WindowID? { top }
+    func candidates() -> [Candidate] {
+        zip(windows, looks).map { w, l in
+            let style = NSImage.SymbolConfiguration(pointSize: 26, weight: .medium).applying(.init(paletteColors: [l.color]))
+            return Candidate(id: w.id, name: l.name, icon: NSImage(systemSymbolName: l.symbol, accessibilityDescription: l.name)!.withSymbolConfiguration(style)!)
+        }
+    }
+    func accent(of id: WindowID) -> NSColor { zip(windows, looks).first { $0.0.id == id }?.1.color ?? .white }
     func bounds(of id: WindowID) -> CGRect? { windows.first { $0.id == id }?.bounds }
     func setBounds(_ r: CGRect, of id: WindowID) { windows.first { $0.id == id }?.setFrame(flip(r), display: true) }
     func area(for r: CGRect) -> CGRect { home.insetBy(dx: 40, dy: 60) }
@@ -107,6 +119,8 @@ final class Demo: Desktop {
     }
 
     func raise(_ id: WindowID) {
+        top = id
+        stage.syncFocus()
         if stage.engine.contains(id) { stage.arrange(front: id) } else { windows.first { $0.id == id }?.orderFrontRegardless() }
     }
 
@@ -118,7 +132,7 @@ final class Demo: Desktop {
 
     private func reset() {
         script?.cancel()
-        stage.releaseAll()
+        stage.engine.ids.forEach { stage.engine.remove($0) }
         windows.forEach { $0.orderOut(nil) }
         let u = home.width / 1512, v = home.height / 900
         func r(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
@@ -147,6 +161,7 @@ final class Demo: Desktop {
         await glide(&hand, to: CGPoint(x: notes.bounds.midX, y: notes.bounds.minY + 18), 0.7)
         await pause(0.5)
         if Task.isCancelled { return }
+        top = notes.id
         stage.add(notes.id)
         await pause(1.3)
 
@@ -169,6 +184,37 @@ final class Demo: Desktop {
         }
         stage.engine.endDrag(at: hand); stage.wake()
         await pause(0.9)
+
+        caption.text = "Drop one on another's title bar to stack them"
+        await carry(music, from: &hand, by: CGVector(dx: notes.bounds.midX + 60 - music.bounds.midX, dy: 4), 1.1, thenHold: 0.5, finish: .zero)
+        await pause(0.4)
+        guard !Task.isCancelled else { return }
+
+        caption.text = "Click the small bars to switch between them"
+        if let tab = stage.engine.tick(0).tabs.first(where: { !$0.isActive }) {
+            await glide(&hand, to: tab.rect.center, 0.6)
+            guard !Task.isCancelled else { return }
+            stage.glassDown(at: tab.rect.center, clicks: 1)
+            await pause(1.1)
+        }
+
+        caption.text = "Shake the glass and everything goes back home"
+        let rim = CGPoint(x: stage.engine.frame.midX + 120, y: stage.engine.frame.maxY - 5)
+        await glide(&hand, to: rim, 0.6)
+        guard !Task.isCancelled else { return }
+        stage.engine.beginGlassDrag(at: rim)
+        for x in [70.0, -70, 70, -70, 70, -70] {
+            await glide(&hand, to: CGPoint(x: rim.x + x, y: rim.y), 0.13) { [stage] in stage.engine.movePointer(to: $0); stage.wake() }
+        }
+        stage.engine.endDrag(at: hand); stage.wake()
+        await pause(1.5)
+        guard !Task.isCancelled else { return }
+
+        caption.text = "Control + Option + Z brings it all back"
+        stage.perform(.undo)
+        await pause(1.0)
+        stage.perform(.undo)
+        await pause(1.2)
     }
 
     private func moveCursor(_ p: CGPoint) {

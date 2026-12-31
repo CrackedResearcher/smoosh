@@ -5,7 +5,8 @@ cd "${0:A:h}/.."
 # Own build folder, so this can run alongside the tests.
 swift build -c release --product Smoosh --scratch-path .build/app
 APP=dist/Smoosh.app
-rm -rf $APP; mkdir -p $APP/Contents/MacOS
+rm -rf $APP; mkdir -p $APP/Contents/MacOS $APP/Contents/Resources
+cp Resources/Smoosh.icns $APP/Contents/Resources/
 cp .build/app/release/Smoosh $APP/Contents/MacOS/
 cat > $APP/Contents/Info.plist <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -14,9 +15,10 @@ cat > $APP/Contents/Info.plist <<'P'
 <key>CFBundleIdentifier</key><string>io.github.crackedresearcher.smoosh</string>
 <key>CFBundleName</key><string>Smoosh</string>
 <key>CFBundleExecutable</key><string>Smoosh</string>
+<key>CFBundleIconFile</key><string>Smoosh</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>

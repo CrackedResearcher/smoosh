@@ -15,6 +15,12 @@ public struct Scene: Equatable, Sendable {
     /// Glass around the window being pulled in.
     public var skirt: CGRect?
     public var grips: [CGRect] = []
+    public struct Tab: Equatable, Sendable {
+        public let id: WindowID, rect: CGRect, isActive: Bool
+    }
+    public var tabs: [Tab] = []
+    public var focus: CGRect?
+    public var opacity: CGFloat = 1
     /// Speed of a hit that happened this step, in points per second.
     public var impact: CGFloat = 0
     /// Where the held window will land if let go now, and how visible that hint is.
@@ -27,8 +33,16 @@ public struct Scene: Equatable, Sendable {
 
 public final class Engine {
     public enum Metrics {
-        public static let rim: CGFloat = 12
-        public static let gap: CGFloat = 12
+        /// User settings. `wobble` is 1 by default; 0 is stiff.
+        public static var gap: CGFloat = 12
+        public static var rim: CGFloat { max(8, gap) }
+        public static var wobble: CGFloat = 1
+        public static var pull: CGFloat {
+            get { Magnet.power }
+            set { Magnet.power = newValue }
+        }
+        /// Dropping on the top of a tile, where its title bar is, stacks instead of splitting.
+        public static let titleBar: CGFloat = 40
         /// The glass starts reaching for a window from this far away.
         public static let reach: CGFloat = 140
         /// Letting go within this distance joins the frame.
@@ -48,7 +62,10 @@ public final class Engine {
         case frame(start: CGRect, from: CGPoint)
     }
 
-    public private(set) var tree: Node?
+    public private(set) var arrangement: Arrangement?
+    public private(set) var zoomed: WindowID?
+    /// The tile the user is working in. Set by whoever watches the real window order.
+    public var focused: WindowID?
     public private(set) var frame: CGRect = .zero
     public var reduceMotion = false
     public var ignoresDrag = false
@@ -67,6 +84,15 @@ public final class Engine {
     private var atDetent = false, detentHit = false, cameLoose = false
     private var magnet = Magnet()
     private var arriving: [WindowID: CGFloat] = [:]
+    private var leaving: [WindowID: RectSpring] = [:]
+    private var origins: [WindowID: CGRect] = [:]
+    private var minimums: [WindowID: CGSize] = [:]
+    private var refusal: [WindowID: CGFloat] = [:]
+    private var history: [Snapshot] = []
+    private var ring: RectSpring?
+    private var fade = Spring(1, stiffness: 300, damping: 34)
+    private var shake = Shake(anchor: .zero)
+    private var clock: CGFloat = 0
     private var ripples: [(delay: CGFloat, id: WindowID, kick: CGVector)] = []
 
     /// How far the magnet has moved the held window away from the hand.
@@ -74,70 +100,220 @@ public final class Engine {
 
     public init(system: WindowSystem) { self.system = system }
 
-    public var ids: [WindowID] { tree?.ids ?? [] }
+    public var tree: Node? { arrangement?.tree }
+    public var ids: [WindowID] { arrangement?.ids ?? [] }
     public func contains(_ id: WindowID) -> Bool { ids.contains(id) }
     public var isIdle: Bool {
-        drag == nil && magnet.isSettled && ripples.isEmpty && arriving.isEmpty && landingFade.isSettled && skirt.isSettled && (glass?.isSettled ?? true) && tiles.values.allSatisfy(\.isSettled)
+        drag == nil && magnet.isSettled && ripples.isEmpty && arriving.isEmpty && leaving.isEmpty && landingFade.isSettled && fade.isSettled
+            && skirt.isSettled && (glass?.isSettled ?? true) && (ring?.isSettled ?? true) && tiles.values.allSatisfy(\.isSettled)
     }
 
-    private var content: CGRect { frame.insetBy(dx: Metrics.rim, dy: Metrics.rim) }
+    private var content: CGRect { content(of: frame) }
+    private func content(of f: CGRect) -> CGRect { f.insetBy(dx: Metrics.rim, dy: Metrics.rim) }
+
+    /// The tree as shown, after making room for windows that refuse to shrink.
+    private func shown(_ a: Arrangement, in f: CGRect) -> Node {
+        var needs: [WindowID: CGSize] = [:]
+        for leaf in a.tree.ids {
+            let sizes = a.members(of: leaf).compactMap { minimums[$0] }
+            if !sizes.isEmpty { needs[leaf] = CGSize(width: sizes.map(\.width).max()!, height: sizes.map(\.height).max()!) }
+        }
+        return a.tree.honoring(needs, in: content(of: f), gap: Metrics.gap)
+    }
+
+    private var leafRects: [WindowID: CGRect] {
+        guard let arrangement else { return [:] }
+        return shown(arrangement, in: frame).rects(in: content, gap: Metrics.gap)
+    }
+    private var dividers: [Node.Divider] {
+        guard let arrangement, zoomed == nil else { return [] }
+        return shown(arrangement, in: frame).dividers(in: content, gap: Metrics.gap)
+    }
+
+    public func slot(of id: WindowID) -> CGRect? {
+        guard let leaf = arrangement?.leaf(of: id) else { return nil }
+        return zoomed == leaf ? content : leafRects[leaf]
+    }
 
     private func spring(_ r: CGRect, _ stiffness: CGFloat, _ damping: CGFloat) -> RectSpring {
-        RectSpring(r, stiffness: stiffness, damping: reduceMotion ? 2 * stiffness.squareRoot() : damping)
+        RectSpring(r, stiffness: stiffness, damping: reduceMotion ? 2 * stiffness.squareRoot() : damping / max(0.5, Metrics.wobble))
+    }
+
+    private struct Snapshot: Equatable { let arrangement: Arrangement?, frame: CGRect }
+
+    private func remember() {
+        history.append(Snapshot(arrangement: arrangement, frame: frame))
+        if history.count > 30 { history.removeFirst() }
     }
 
     public func add(_ id: WindowID) {
         guard !contains(id), let b = system.bounds(of: id) else { return }
-        guard let tree else {
-            frame = b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim).fitted(in: system.area(for: b))
-            self.tree = .leaf(id)
-            glass = spring(b, 230, 11)
+        remember()
+        guard let arrangement else {
+            origins[id] = origins[id] ?? b
+            open(at: b, frame: b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim).fitted(in: system.area(for: b)))
+            self.arrangement = Arrangement(.leaf(id))
             tiles[id] = spring(b, 300, 26)
+            leaving[id] = nil
+            focused = id
             return
         }
-        let biggest = tree.rects(in: content, gap: Metrics.gap).max { $0.value.width * $0.value.height < $1.value.width * $1.value.height }!
+        let biggest = leafRects.max { $0.value.width * $0.value.height < $1.value.width * $1.value.height }!
         let edge: Edge = biggest.value.width >= biggest.value.height ? .right : .bottom
-        insert(id, bounds: b, at: tree.ids.count == 1 ? .frame(edge) : .tile(biggest.key, edge))
+        insert(id, bounds: b, at: arrangement.tree.ids.count == 1 ? .frame(edge) : .tile(biggest.key, edge))
     }
 
-    public func remove(_ id: WindowID) {
+    private func open(at b: CGRect, frame f: CGRect) {
+        frame = f
+        glass = spring(b, 230, 11)
+        fade.value = 0; fade.target = 1
+    }
+
+    /// Takes a window out. With `sendHome` it flies back to where it was before it joined.
+    public func remove(_ id: WindowID, sendHome: Bool = false) {
         guard contains(id) else { return }
-        tree = tree?.removing(id)
+        if sendHome { remember() }
+        detach(id, sendHome: sendHome)
+    }
+
+    private func detach(_ id: WindowID, sendHome: Bool) {
+        arrangement = arrangement?.removing(id)
+        if sendHome, let home = origins[id], let now = tiles[id]?.value {
+            var s = spring(now, 170, 19)
+            s.target = home
+            leaving[id] = s
+        }
+        origins[id] = nil
         tiles[id] = nil
         arriving[id] = nil
+        minimums[id] = nil
+        refusal[id] = nil
         ripples.removeAll { $0.id == id }
-        if tree == nil { glass = nil; frame = .zero }
+        if zoomed == id { zoomed = nil }
+        if focused == id { focused = nil }
+        if arrangement == nil { fade.target = 0; ring = nil }
     }
 
-    public func dissolve() { ids.forEach(remove) }
+    public func dissolve() {
+        guard arrangement != nil else { return }
+        remember()
+        cameLoose = true
+        for id in ids { detach(id, sendHome: true) }
+    }
 
-    private func outcome(of drop: Drop, for id: WindowID, bounds b: CGRect) -> (tree: Node, frame: CGRect)? {
-        guard let tree else { return nil }
-        if tree.ids.contains(id) {
-            guard let others = tree.removing(id) else { return nil }
-            switch drop {
-            case .swap(let t): return (tree.swapping(id, t), frame)
-            case .tile(let t, let e): return (others.splitting(t, with: id, at: e), frame)
-            case .frame(let e): return (others.adding(id, at: e, share: others.ids.count == 1 ? 0.5 : 0.35), frame)
+    public func adopt(_ next: Arrangement, frame f: CGRect) {
+        remember()
+        apply(next, frame: f)
+    }
+
+    private func apply(_ next: Arrangement?, frame f: CGRect) {
+        guard let next = next?.renaming({ system.bounds(of: $0) == nil ? nil : $0 }) else {
+            for id in ids { detach(id, sendHome: true) }
+            return
+        }
+        zoomed = nil
+        for id in ids where !next.ids.contains(id) { detach(id, sendHome: true) }
+        let fresh = next.ids.filter { tiles[$0] == nil }
+        if arrangement == nil || glass == nil { open(at: f.insetBy(dx: 30, dy: 30), frame: f) }
+        arrangement = next
+        frame = f.fitted(in: system.area(for: f))
+        for id in fresh {
+            guard let b = system.bounds(of: id) else { continue }
+            origins[id] = leaving[id]?.target ?? b
+            leaving[id] = nil
+            launch(id, from: b)
+        }
+    }
+
+    public var canUndo: Bool { !history.isEmpty }
+    public func undo() {
+        let now = Snapshot(arrangement: arrangement, frame: frame)
+        while history.last == now { history.removeLast() }
+        guard let last = history.popLast() else { return }
+        apply(last.arrangement, frame: last.frame)
+    }
+
+    public func toggleZoom() {
+        guard let id = focused, let leaf = arrangement?.leaf(of: id), tree!.ids.count > 1 else { return }
+        zoomed = zoomed == nil ? leaf : nil
+        detentHit = true
+    }
+
+    public func evenOutAll() {
+        guard arrangement != nil else { return }
+        remember()
+        arrangement = arrangement?.with { $0.evened() }
+        detentHit = true
+    }
+
+    public func neighbour(_ edge: Edge) -> WindowID? {
+        guard let id = focused, let leaf = arrangement?.leaf(of: id), let from = leafRects[leaf] else { return nil }
+        let ahead = leafRects.filter { other, r in
+            guard other != leaf else { return false }
+            switch edge {
+            case .left: return r.maxX <= from.minX
+            case .right: return r.minX >= from.maxX
+            case .top: return r.maxY <= from.minY
+            case .bottom: return r.minY >= from.maxY
             }
         }
+        // Straight ahead wins over diagonal; ties go to the nearest middle, then a fixed order.
+        func cost(_ e: (key: WindowID, value: CGRect)) -> (CGFloat, CGFloat, WindowID) {
+            (from.distance(to: e.value), hypot(e.value.midX - from.midX, e.value.midY - from.midY), e.key)
+        }
+        return ahead.min { cost($0) < cost($1) }?.key
+    }
+
+    public func swapFocused(_ edge: Edge) {
+        guard let id = focused, let leaf = arrangement?.leaf(of: id), let other = neighbour(edge) else { return }
+        remember()
+        zoomed = nil
+        arrangement = arrangement?.with { $0.swapping(leaf, other) }
+        [leaf, other].forEach { arriving[$0] = 0 }
+    }
+
+    public func activate(_ id: WindowID) {
+        guard contains(id), arrangement?.leaf(of: id) != id else { focused = contains(id) ? id : focused; return }
+        if zoomed == arrangement?.leaf(of: id) { zoomed = id }
+        arrangement = arrangement?.activating(id)
+        focused = id
+        detentHit = true
+    }
+
+    public func nextInStack() -> WindowID? {
+        guard let id = focused, let leaf = arrangement?.leaf(of: id), let m = arrangement?.members(of: leaf), m.count > 1 else { return nil }
+        return m[(m.firstIndex(of: leaf)! + 1) % m.count]
+    }
+
+    /// The layout that results from a drop. The hint and the real drop share it, so they always agree.
+    private func outcome(of drop: Drop, for id: WindowID, bounds b: CGRect) -> (Arrangement, CGRect)? {
+        guard let arrangement else { return nil }
+        let isTile = arrangement.ids.contains(id)
+        guard let rest = isTile ? arrangement.removing(id) : arrangement else { return nil }
         switch drop {
-        case .swap: return nil
-        case .tile(let target, let edge):
-            return (tree.splitting(target, with: id, at: edge), frame)
+        case .swap(let t):
+            return isTile ? (arrangement.with { $0.swapping(id, t) }, frame) : nil
+        case .stack(let t):
+            return (rest.stacking(id, on: t), frame)
+        case .tile(let t, let edge):
+            return (rest.with { $0.splitting(t, with: id, at: edge) }, frame)
         case .frame(let edge):
+            if isTile { return (rest.with { $0.adding(id, at: edge, share: rest.tree.ids.count == 1 ? 0.5 : 0.35) }, frame) }
             let horizontal = edge.axis == .horizontal
             let want = horizontal ? b.width : b.height
             let have = horizontal ? content.width : content.height
-            let area = system.area(for: frame)
-            return (tree.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have)))),
-                    frame.extended(edge, by: want + Metrics.gap).fitted(in: area))
+            return (rest.with { $0.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have)))) },
+                    frame.extended(edge, by: want + Metrics.gap).fitted(in: system.area(for: frame)))
         }
     }
 
     private func insert(_ id: WindowID, bounds b: CGRect, at drop: Drop) {
         guard let next = outcome(of: drop, for: id, bounds: b) else { return }
-        (tree, frame) = next
+        origins[id] = leaving[id]?.target ?? origins[id] ?? b
+        leaving[id] = nil
+        zoomed = nil
+        (arrangement, frame) = next
+        focused = id
         launch(id, from: b)
         skirtOwner = id
         skirt.value = max(skirt.value, 0.6)
@@ -154,37 +330,60 @@ public final class Engine {
     /// Sends a knock through the glass and then outwards through the tiles, nearest first.
     private func hit(_ speed: CGFloat, _ direction: CGVector, from source: CGRect, skipping: WindowID?) {
         guard !reduceMotion else { return }
-        let s = min(speed, 1400)
+        let s = min(speed, 1400) * Metrics.wobble
         glass?.knock(direction * (s * 0.55))
-        guard let tree else { return }
-        for (id, r) in tree.rects(in: content, gap: Metrics.gap) where id != skipping {
+        for (leaf, r) in leafRects where leaf != skipping {
             let d = r.distance(to: source)
-            ripples.append((d / 2600, id, direction * (s * 0.32 / (1 + d / 500))))
+            for id in arrangement?.members(of: leaf) ?? [] {
+                ripples.append((d / 2600, id, direction * (s * 0.32 / (1 + d / 500))))
+            }
         }
     }
 
     /// True when the point is on bare glass: the rim or a gap between tiles.
     public func isGlass(at p: CGPoint) -> Bool {
-        guard let tree, frame.contains(p) else { return false }
-        return !tree.rects(in: content, gap: Metrics.gap).values.contains { $0.contains(p) }
+        guard arrangement != nil, frame.contains(p) else { return false }
+        if zoomed != nil { return !content.contains(p) }
+        return !leafRects.values.contains { $0.contains(p) }
     }
+
+    private var tabs: [Scene.Tab] {
+        guard let arrangement else { return [] }
+        return leafRects.filter { zoomed == nil || zoomed == $0.key }.flatMap { leaf, r -> [Scene.Tab] in
+            let m = arrangement.members(of: leaf)
+            guard m.count > 1 else { return [] }
+            let top = zoomed == nil ? r : content
+            let step = min(34, top.width / CGFloat(m.count)), x = top.midX - step * CGFloat(m.count) / 2
+            return m.enumerated().map { i, id in
+                Scene.Tab(id: id, rect: CGRect(x: x + step * CGFloat(i) + 3, y: top.minY - Metrics.gap / 2 - 2.5, width: step - 6, height: 5), isActive: id == leaf)
+            }
+        }.sorted { ($0.rect.minY, $0.rect.minX) < ($1.rect.minY, $1.rect.minX) }
+    }
+
+    public func tab(at p: CGPoint) -> WindowID? { tabs.first { $0.rect.insetBy(dx: -3, dy: -5).contains(p) }?.id }
+
+    private func divider(at p: CGPoint) -> Node.Divider? { dividers.first { $0.rect.insetBy(dx: -2, dy: -2).contains(p) } }
 
     public func beginGlassDrag(at p: CGPoint) {
         pointer = p
-        let bar = tree?.dividers(in: content, gap: Metrics.gap).first { $0.rect.insetBy(dx: -2, dy: -2).contains(p) }
-        drag = bar.map(Drag.divider) ?? .frame(start: frame, from: p)
+        remember()
+        shake = Shake(anchor: p)
+        drag = divider(at: p).map(Drag.divider) ?? .frame(start: frame, from: p)
     }
 
     public func evenOut(at p: CGPoint) {
-        guard let bar = tree?.dividers(in: content, gap: Metrics.gap).first(where: { $0.rect.insetBy(dx: -2, dy: -2).contains(p) }) else { return }
-        tree = tree?.settingRatio(0.5, at: bar.path[...])
+        guard let bar = divider(at: p) else { return }
+        remember()
+        arrangement = arrangement?.with { $0.settingRatio(0.5, at: bar.path[...]) }
         detentHit = true
     }
 
     public func beginWindowDrag(_ id: WindowID, at p: CGPoint) {
         pointer = p
-        guard tree != nil, let b = system.bounds(of: id) else { return }
+        leaving[id] = nil
+        guard arrangement != nil, let b = system.bounds(of: id) else { return }
         magnet.letGo()
+        if contains(id) { focused = id }
         drag = .window(id, start: b, grab: p, moving: false)
     }
 
@@ -199,10 +398,16 @@ public final class Engine {
             let stop = [1.0 / 3, 0.5, 2.0 / 3].first { abs($0 - ratio) * length < Metrics.detent }
             if let stop { ratio = stop; if !atDetent { detentHit = true } }
             atDetent = stop != nil
-            tree = tree?.settingRatio(ratio, at: d.path[...])
+            arrangement = arrangement?.with { $0.settingRatio(ratio, at: d.path[...]) }
         case .frame(let start, let from):
             let moved = start.offsetBy(dx: p.x - from.x, dy: p.y - from.y)
             frame = moved.fitted(in: system.area(for: moved))
+            if shake.feel(p, at: clock) {
+                drag = nil
+                dissolve()
+                // Undo should return to where the shake began, not to mid-shake.
+                history.removeLast()
+            }
         default: break
         }
     }
@@ -211,15 +416,24 @@ public final class Engine {
         movePointer(to: p)
         updateWindowDrag()
         defer { drag = nil; magnet.letGo() }
-        guard case .window(let id, _, _, true) = drag, let b = system.bounds(of: id) else { return }
+        guard case .window(let id, let start, _, let moving) = drag, let b = system.bounds(of: id) else { return }
+        guard moving else {
+            // Drop any limit learned earlier: this window has just shown what size it accepts.
+            if contains(id), b.size != start.size { minimums[id] = nil }
+            return
+        }
         if contains(id) {
+            guard ids.count > 1 else { return }
             let next = drop(for: p, holding: id).flatMap { outcome(of: $0, for: id, bounds: b) }
+            if next != nil { remember(); zoomed = nil }
             launch(id, from: b)
-            if let next { tree = next.tree }
-        } else if tree != nil, !ignoresDrag, let drop = drop(for: p, holding: id) {
+            if let next { arrangement = next.0 }
+        } else if arrangement != nil, !ignoresDrag, let drop = drop(for: p, holding: id) {
             let thrown = !(frame.distance(to: b) <= Metrics.capture) && isThrown(b)
             guard thrown || frame.distance(to: b) <= Metrics.capture else { return }
             let carry = pointerVelocity
+            remember()
+            origins[id] = origins[id] ?? start
             insert(id, bounds: b, at: drop)
             if thrown { tiles[id]?.push(carry * 0.6) }
         }
@@ -233,38 +447,97 @@ public final class Engine {
     }
 
     private func drop(for p: CGPoint, holding id: WindowID) -> Drop? {
-        guard let whole = self.tree else { return nil }
-        if whole.ids.contains(id) {
-            for (other, r) in whole.rects(in: content, gap: Metrics.gap) where other != id {
-                if r.insetBy(dx: r.width * 0.28, dy: r.height * 0.28).contains(p) { return .swap(other) }
-            }
+        guard let arrangement else { return nil }
+        let isTile = arrangement.ids.contains(id)
+        let rects = leafRects
+        for (leaf, r) in rects where leaf != id && r.contains(p) {
+            if p.y < r.minY + Metrics.titleBar { return .stack(leaf) }
+            if isTile, r.insetBy(dx: r.width * 0.28, dy: r.height * 0.28).contains(p) { return .swap(leaf) }
         }
-        guard let tree = whole.removing(id) else { return nil }
+        // Hovering its own slot puts it back.
+        if isTile, let own = rects[id], own.contains(p) { return nil }
+        guard let rest = isTile ? arrangement.removing(id) : arrangement else { return nil }
         let onBorder = !frame.insetBy(dx: 30, dy: 30).contains(p)
-        if onBorder || tree.ids.count == 1 { return .frame(frame.nearestEdge(to: p)) }
-        let hit = tree.rects(in: content, gap: Metrics.gap).min {
-            $0.value.distance(to: CGRect(origin: p, size: .zero)) < $1.value.distance(to: CGRect(origin: p, size: .zero))
-        }
-        return hit.map { .tile($0.key, $0.value.nearestEdge(to: p)) }
+        if onBorder || rest.tree.ids.count == 1 { return .frame(frame.nearestEdge(to: p)) }
+        let point = CGRect(origin: p, size: .zero)
+        let nearest = shown(rest, in: frame).rects(in: content, gap: Metrics.gap).min { $0.value.distance(to: point) < $1.value.distance(to: point) }
+        return nearest.map { .tile($0.key, $0.value.nearestEdge(to: p)) }
     }
 
     /// A press only counts as a move once the origin shifts and the size does not; otherwise it is a click or a resize.
     private func updateWindowDrag() {
         guard case .window(let id, let start, let grab, var moving) = drag, let b = system.bounds(of: id) else { return }
-        if !moving, abs(b.width - start.width) < 1, abs(b.height - start.height) < 1,
-           hypot(b.minX - start.minX, b.minY - start.minY) > 4 { moving = true }
+        let sameSize = abs(b.width - start.width) < 1 && abs(b.height - start.height) < 1
+        if !moving, sameSize, hypot(b.minX - start.minX, b.minY - start.minY) > 4 { moving = true }
         drag = .window(id, start: start, grab: grab, moving: moving)
-        guard moving, contains(id) else { return }
-        if ids.count == 1 {
+        guard contains(id) else { return }
+        if !moving {
+            if !sameSize { followResize(id, from: start, to: b) }
+        } else if ids.count == 1 {
             frame = b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim)
             tiles[id]?.snap(to: b)
         } else if !frame.insetBy(dx: -Metrics.tear, dy: -Metrics.tear).contains(pointer) {
-            remove(id)
+            remember()
+            detach(id, sendHome: false)
             cameLoose = true
         }
     }
 
+    /// The user is pulling a tile's own edge: move the matching gap, or the frame itself on an outer edge.
+    private func followResize(_ id: WindowID, from start: CGRect, to b: CGRect) {
+        guard let leaf = arrangement?.leaf(of: id), let slot = leafRects[leaf], zoomed == nil else { return }
+        for edge in Edge.allCases where abs(b.side(edge) - start.side(edge)) > 1 {
+            let bar = dividers.first {
+                guard $0.axis == edge.axis else { return false }
+                let touches = edge == .left || edge == .top ? $0.rect.side(edge == .left ? .right : .bottom) : $0.rect.side(edge == .right ? .left : .top)
+                let overlaps = edge.axis == .horizontal ? $0.parent.minY <= slot.midY && slot.midY <= $0.parent.maxY : $0.parent.minX <= slot.midX && slot.midX <= $0.parent.maxX
+                return overlaps && abs(touches - slot.side(edge)) < 1.5
+            }
+            if let bar {
+                let horizontal = edge.axis == .horizontal
+                let start = horizontal ? bar.parent.minX : bar.parent.minY
+                let length = (horizontal ? bar.parent.width : bar.parent.height) - Metrics.gap
+                let first = b.side(edge) - start - (edge == .left || edge == .top ? Metrics.gap : 0)
+                arrangement = arrangement?.with { $0.settingRatio(first / max(1, length), at: bar.path[...]) }
+            } else {
+                let outward: CGFloat = edge == .left || edge == .top ? -1 : 1
+                frame = frame.extended(edge, by: (b.side(edge) - slot.side(edge)) * outward)
+            }
+        }
+        tiles[id]?.snap(to: b)
+    }
+
+    /// Notices windows that will not shrink to their slot and makes room for them.
+    private func learnMinimum(_ id: WindowID, wanted: CGRect, actual: CGRect, dt: CGFloat) -> Bool {
+        let waited = (refusal[id] ?? 0) + dt
+        refusal[id] = waited
+        // Slow apps need a moment before a mismatch means "no".
+        if waited > 0.6, waited - dt <= 0.6, let arrangement {
+            let tooWide = actual.width > wanted.width + 8, tooTall = actual.height > wanted.height + 8
+            if tooWide || tooTall {
+                var m = minimums[id] ?? .zero
+                if tooWide { m.width = actual.width }
+                if tooTall { m.height = actual.height }
+                minimums[id] = m
+                let needs = Dictionary(uniqueKeysWithValues: arrangement.tree.ids.map { leaf in
+                    let sizes = arrangement.members(of: leaf).compactMap { minimums[$0] }
+                    return (leaf, CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0))
+                })
+                let least = arrangement.tree.minimum(needs, gap: Metrics.gap)
+                frame.size.width = max(frame.width, least.width + 2 * Metrics.rim)
+                frame.size.height = max(frame.height, least.height + 2 * Metrics.rim)
+                frame = frame.fitted(in: system.area(for: frame))
+            }
+        }
+        // Ask again a few times, then accept what the app chose.
+        return waited < 1 && Int(waited * 6) != Int((waited - dt) * 6)
+    }
+
+    /// True while a window has not yet taken the size it was given.
+    public var isWaitingForWindows: Bool { refusal.values.contains { $0 < 1 } }
+
     public func tick(_ dt: CGFloat) -> Scene {
+        clock += dt
         updateWindowDrag()
 
         if dt > 0 {
@@ -283,7 +556,7 @@ public final class Engine {
         }
 
         // The magnet only acts on newcomers; a tile being rearranged just follows the hand.
-        let isNewcomer = held != nil && tree != nil && !ignoresDrag && !contains(held!)
+        let isNewcomer = held != nil && arrangement != nil && !ignoresDrag && !contains(held!)
         let impact = magnet.step(dt, raw: isNewcomer ? raw : nil, frame: frame, reach: Metrics.reach, calm: reduceMotion)
         if let held, isNewcomer || ignoresDrag, !contains(held), let raw, system.movesHeldWindow {
             system.setBounds(raw.moved(magnet.held).rounded, of: held)
@@ -301,12 +574,12 @@ public final class Engine {
 
         var near: CGFloat = 0
         var pendingDrop: Drop?
-        if tree != nil, let held, let b = heldBounds, !ignoresDrag, ids != [held] {
+        if arrangement != nil, let held, let b = heldBounds, !ignoresDrag, ids != [held] {
             near = max(0, 1 - frame.distance(to: b) / Metrics.reach)
             if near > 0 { pendingDrop = drop(for: pointer, holding: held) }
 
             if frame.distance(to: b) <= Metrics.capture, let pendingDrop, let next = outcome(of: pendingDrop, for: held, bounds: b),
-               let slot = next.tree.rects(in: next.frame.insetBy(dx: Metrics.rim, dy: Metrics.rim), gap: Metrics.gap)[held] {
+               let slot = shown(next.0, in: next.1).rects(in: content(of: next.1), gap: Metrics.gap)[held] {
                 if landing == nil || landingFade.value < 0.02 { landing = spring(slot.insetBy(dx: 18, dy: 18), 380, 30) }
                 landing?.target = slot
                 landingFade.target = 1
@@ -322,8 +595,12 @@ public final class Engine {
         for r in ripples where r.delay <= 0 { tiles[r.id]?.knock(r.kick) }
         ripples.removeAll { $0.delay <= 0 }
 
-        if let tree {
-            var slots = tree.rects(in: content, gap: Metrics.gap)
+        var pressed: WindowID?
+        if case .window(let id, _, _, _) = drag { pressed = id }
+
+        if let arrangement {
+            var slots = leafRects
+            if let zoomed { slots[zoomed] = content }
             var glassTarget = frame
             if isNewcomer, magnet.pull > 0 {
                 // The facing side is drawn out by the pull, and the other sides give up a little to feed it.
@@ -336,10 +613,10 @@ public final class Engine {
                 slots[target] = r.extended(edge, by: -min(44, 0.2 * (edge.axis == .horizontal ? r.width : r.height)) * near)
             }
             glass?.target = glassTarget
-            glass?.step(dt)
+            for leaf in arrangement.tree.ids { for id in arrangement.members(of: leaf) { slots[id] = slots[leaf] } }
 
             for id in tiles.keys {
-                guard let slot = slots[id], id != held else { continue }
+                guard let slot = slots[id], id != held, id != pressed else { continue }
                 tiles[id]!.target = slot
                 if let age = arriving[id] {
                     // Starts slow and speeds up as it closes in, the way a magnet does.
@@ -361,11 +638,28 @@ public final class Engine {
                     tiles[id]!.setFeel(stiffness: 300, damping: calm.left.damping)
                 }
                 let now = tiles[id]!.value.moved(magnet.home).rounded
-                if system.bounds(of: id).map({ !$0.isClose(to: now, within: 0.5) }) ?? false {
-                    system.setBounds(now, of: id)
-                }
+                guard let actual = system.bounds(of: id), !actual.isClose(to: now, within: 0.5) else { refusal[id] = nil; continue }
+                if !tiles[id]!.isSettled || !magnet.isSettled { refusal[id] = nil; system.setBounds(now, of: id) }
+                else if learnMinimum(id, wanted: now, actual: actual, dt: dt) { system.setBounds(now, of: id) }
             }
         }
+
+        glass?.step(dt)
+        fade.step(dt)
+        if arrangement == nil, fade.isSettled { glass = nil }
+
+        for id in leaving.keys {
+            leaving[id]!.step(dt)
+            system.setBounds(leaving[id]!.value.rounded, of: id)
+            if leaving[id]!.isSettled { leaving[id] = nil }
+        }
+
+        if let id = focused, id != held, let r = tiles[id]?.value.moved(magnet.home), let slot = slot(of: id) {
+            if ring == nil { ring = spring(r, 420, 32) }
+            ring!.target = slot
+            ring!.step(dt)
+            scene.focus = ring!.value.moved(magnet.home)
+        } else { ring = nil }
 
         if near > 0 { skirtOwner = held }
         skirt.target = near > 0 ? 1 : 0
@@ -381,8 +675,10 @@ public final class Engine {
             }
             scene.skirt = r
         } else if skirt.isSettled { skirtOwner = nil }
-        if near == 0, let tree {
-            scene.grips = tree.dividers(in: content, gap: Metrics.gap).map {
+        scene.opacity = min(1, max(0, fade.value))
+        if near == 0, arrangement != nil {
+            scene.tabs = tabs
+            scene.grips = dividers.map {
                 let c = $0.rect.center
                 let long = min(44, 0.3 * max($0.rect.width, $0.rect.height))
                 return $0.axis == .horizontal ? CGRect(x: c.x - 2, y: c.y - long / 2, width: 4, height: long)
@@ -393,7 +689,31 @@ public final class Engine {
     }
 }
 
+struct Shake {
+    var anchor: CGPoint
+    private var heading: CGFloat = 0
+    private var turns: [CGFloat] = []
+
+    init(anchor: CGPoint) { self.anchor = anchor }
+
+    mutating func feel(_ p: CGPoint, at time: CGFloat) -> Bool {
+        let dx = p.x - anchor.x
+        if heading == 0 || dx * heading > 0 {
+            if abs(dx) > 24 { heading = dx < 0 ? -1 : 1; anchor = p }
+        } else if abs(dx) > 24 {
+            heading = -heading
+            anchor = p
+            turns = turns.filter { time - $0 < 0.9 } + [time]
+        }
+        return turns.count >= 4
+    }
+}
+
 extension CGRect {
+    func side(_ e: Edge) -> CGFloat {
+        switch e { case .left: minX; case .right: maxX; case .top: minY; case .bottom: maxY }
+    }
+
     /// Rounds the edges rather than the size, so neighbours keep an exact gap.
     var rounded: CGRect { CGRect(x: minX.rounded(), y: minY.rounded(), width: maxX.rounded() - minX.rounded(), height: maxY.rounded() - minY.rounded()) }
     func isClose(to o: CGRect, within t: CGFloat) -> Bool {

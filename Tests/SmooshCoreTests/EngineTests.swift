@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import SmooshCore
 
@@ -7,7 +8,11 @@ final class FakeWindows: WindowSystem {
     let movesHeldWindow: Bool
     init(_ all: [WindowID: CGRect], movesHeldWindow: Bool = false) { self.all = all; self.movesHeldWindow = movesHeldWindow }
     func bounds(of id: WindowID) -> CGRect? { all[id] }
-    func setBounds(_ r: CGRect, of id: WindowID) { all[id] = r }
+    var minimums: [WindowID: CGSize] = [:]
+    func setBounds(_ r: CGRect, of id: WindowID) {
+        let m = minimums[id] ?? .zero
+        all[id] = CGRect(x: r.minX, y: r.minY, width: max(r.width, m.width), height: max(r.height, m.height))
+    }
     func area(for r: CGRect) -> CGRect { CGRect(x: 0, y: 30, width: 1500, height: 900) }
 }
 
@@ -30,7 +35,8 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
     e.endDrag(at: CGPoint(x: grab.x + d.dx, y: grab.y + d.dy))
 }
 
-@Suite struct EngineTests {
+// Serialised because the user settings are global.
+@Suite(.serialized) struct EngineTests {
     let w = FakeWindows([1: CGRect(x: 100, y: 100, width: 500, height: 400),
                          2: CGRect(x: 900, y: 120, width: 400, height: 300),
                          3: CGRect(x: 200, y: 700, width: 500, height: 200)])
@@ -229,5 +235,119 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         let after = settle(e)
         #expect(abs(hint.minX - w.all[2]!.minX) <= 1 && abs(hint.width - w.all[2]!.width) <= 1)
         #expect(after.landing == nil && e.isIdle)
+    }
+
+    private func trio() -> Engine {
+        let e = pair()
+        dragWindow(3, by: CGVector(dx: 100, dy: -180), e, w); settle(e)
+        #expect(e.ids.count == 3)
+        return e
+    }
+
+    @Test func droppingOnTitleBarStacks() {
+        let e = pair(), a = w.all[1]!, b = w.all[2]!
+        dragWindow(2, by: CGVector(dx: a.midX - b.midX, dy: a.minY + 24 - b.minY - 14), e, w)
+        let s = settle(e)
+        #expect(e.tree == .leaf(2) && e.ids == [1, 2])
+        #expect(w.all[1] == w.all[2])
+        #expect(s.tabs.map(\.id) == [1, 2] && s.tabs.map(\.isActive) == [false, true])
+        #expect(e.tab(at: s.tabs[0].rect.center) == 1 && e.isGlass(at: s.tabs[0].rect.center))
+        #expect(e.nextInStack() == 1)
+        e.activate(1)
+        #expect(e.tree == .leaf(1) && e.arrangement!.drawOrder == [2, 1])
+        e.remove(1)
+        #expect(e.ids == [2])
+    }
+
+    @Test func breakingApartSendsEveryoneHome() {
+        let before = w.all, e = trio()
+        #expect(w.all != before)
+        e.dissolve()
+        #expect(settle(e).frame == nil && e.isIdle)
+        #expect(w.all == before)
+    }
+
+    @Test func undoAfterBreakingApartRebuildsTheLayout() {
+        let e = trio(), layout = w.all, frame = e.frame
+        e.dissolve(); settle(e)
+        e.undo(); settle(e)
+        #expect(e.frame == frame && w.all == layout)
+        e.undo(); settle(e)
+        #expect(e.ids == [1, 2])
+    }
+
+    @Test func undoSkipsClosedWindows() {
+        let e = trio()
+        e.dissolve(); settle(e)
+        w.all[2] = nil
+        e.undo(); settle(e)
+        #expect(Set(e.ids) == [1, 3])
+    }
+
+    @Test func shakingBreaksApartButCarryingDoesNot() {
+        let e = pair()
+        let rim = CGPoint(x: e.frame.midX, y: e.frame.minY + 4)
+        func go(_ xs: [CGFloat], steps: Int) {
+            var x = xs[0]
+            for next in xs.dropFirst() {
+                for i in 1...steps { e.movePointer(to: CGPoint(x: rim.x + x + (next - x) * CGFloat(i) / CGFloat(steps), y: rim.y)); _ = e.tick(1 / 120) }
+                x = next
+            }
+        }
+        e.beginGlassDrag(at: rim)
+        go([0, 90, 0, 90, 0, 90, 0], steps: 90)
+        #expect(e.ids.count == 2, "slow back and forth is just moving it")
+        go([0, 90, 0, 90, 0, 90, 0], steps: 12)
+        #expect(e.ids.isEmpty)
+        e.endDrag(at: rim)
+        #expect(settle(e).frame == nil)
+    }
+
+    @Test func stubbornWindowsGetTheRoomTheyNeed() {
+        let e = pair()
+        w.minimums[2] = CGSize(width: 420, height: 100)
+        let grab = CGPoint(x: w.all[1]!.maxX + 6, y: 300)
+        e.beginGlassDrag(at: grab); e.endDrag(at: CGPoint(x: grab.x + 250, y: 300)); settle(e)
+        #expect(w.all[2]!.width >= 420)
+        #expect(w.all[2]!.minX - w.all[1]!.maxX == 12, "no overlap")
+        #expect(w.all[2]!.maxX <= e.frame.maxX - 11)
+        #expect(e.isIdle)
+    }
+
+    @Test func pullingATilesOwnEdgeMovesTheGap() {
+        let e = pair(), a = w.all[1]!, b = w.all[2]!
+        e.beginWindowDrag(1, at: CGPoint(x: a.maxX - 1, y: 300))
+        for i in 1...20 { w.all[1]!.size.width = a.width + CGFloat(i * 3); e.movePointer(to: CGPoint(x: a.maxX + CGFloat(i * 3), y: 300)); _ = e.tick(1 / 120) }
+        #expect(w.all[2]!.minX > b.minX, "the neighbour follows while you pull")
+        e.endDrag(at: CGPoint(x: a.maxX + 60, y: 300)); settle(e)
+        #expect(abs(w.all[1]!.width - a.width - 60) <= 1)
+        #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && w.all[2]!.maxX == b.maxX)
+    }
+
+    @Test func keyboardFocusSwapZoomEven() {
+        let e = trio()
+        e.focused = 1
+        #expect(e.neighbour(.right) == 2 && e.neighbour(.bottom) == 3 && e.neighbour(.left) == nil)
+        let a = w.all[1]!, b = w.all[2]!
+        e.swapFocused(.right); settle(e)
+        #expect(w.all[2]!.minX == a.minX && w.all[1]!.maxX == b.maxX)
+        e.toggleZoom(); settle(e)
+        #expect(w.all[1]! == e.frame.insetBy(dx: 12, dy: 12))
+        e.toggleZoom(); settle(e)
+        #expect(w.all[1]!.maxX == b.maxX)
+        e.evenOutAll(); settle(e)
+        #expect(abs(w.all[1]!.width - w.all[2]!.width) <= 1)
+    }
+
+    @Test func setupSurvivesSavingAndNewWindowNumbers() throws {
+        let e = trio(), layout = w.all, frame = e.frame
+        let saved = Setup(name: "Work", frame: frame, arrangement: e.arrangement!) { .init(bundle: "app\($0)", title: "") }!
+        let back = try JSONDecoder().decode(Setup.self, from: JSONEncoder().encode(saved))
+        #expect(back == saved)
+        let w2 = FakeWindows([11: CGRect(x: 0, y: 50, width: 300, height: 300), 12: CGRect(x: 50, y: 50, width: 300, height: 300), 13: CGRect(x: 90, y: 50, width: 300, height: 300)])
+        let e2 = Engine(system: w2)
+        e2.adopt(back.arrangement.renaming { i in WindowID(back.apps[Int(i)].bundle.dropFirst(3)).map { $0 + 10 } }!, frame: back.frame)
+        settle(e2)
+        #expect(w2.all[11] == layout[1] && w2.all[12] == layout[2] && w2.all[13] == layout[3])
     }
 }
