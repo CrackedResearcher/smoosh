@@ -94,6 +94,7 @@ final class Demo: Desktop {
     }
 
     let movesHeldWindow = true
+    func fixedSize(of id: WindowID) -> CGSize? { nil }
     private var top: WindowID?
     private let looks: [(name: String, symbol: String, color: NSColor)] = [
         ("Notes", "note.text", .systemYellow), ("Music", "music.note", .systemPink), ("Terminal", "terminal", .systemTeal)]

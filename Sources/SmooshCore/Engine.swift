@@ -8,6 +8,8 @@ public protocol WindowSystem: AnyObject {
     func area(for r: CGRect) -> CGRect
     /// True if the engine may place a window while the user is still holding it.
     var movesHeldWindow: Bool { get }
+    /// The size of a window that cannot be resized at all, nil for ordinary windows.
+    func fixedSize(of id: WindowID) -> CGSize?
 }
 
 public struct Scene: Equatable, Sendable {
@@ -87,6 +89,7 @@ public final class Engine {
     private var leaving: [WindowID: RectSpring] = [:]
     private var origins: [WindowID: CGRect] = [:]
     private var minimums: [WindowID: CGSize] = [:]
+    private var maximums: [WindowID: CGSize] = [:]
     private var refusal: [WindowID: CGFloat] = [:]
     private var firstAnswer: [WindowID: CGSize] = [:]
     private var history: [Snapshot] = []
@@ -114,12 +117,40 @@ public final class Engine {
 
     /// The tree as shown, after making room for windows that refuse to shrink.
     private func shown(_ a: Arrangement, in f: CGRect) -> Node {
-        var needs: [WindowID: CGSize] = [:]
+        a.tree.honoring(limits(minimums, a, none: 0), limits(maximums, a, none: .infinity), in: content(of: f), gap: Metrics.gap)
+    }
+
+    /// The limit of a stack is that of its most demanding window.
+    private func limits(_ known: [WindowID: CGSize], _ a: Arrangement, none: CGFloat) -> [WindowID: CGSize] {
+        var out: [WindowID: CGSize] = [:]
         for leaf in a.tree.ids {
-            let sizes = a.members(of: leaf).compactMap { minimums[$0] }
-            if !sizes.isEmpty { needs[leaf] = CGSize(width: sizes.map(\.width).max()!, height: sizes.map(\.height).max()!) }
+            let members = a.members(of: leaf)
+            guard members.contains(where: { known[$0] != nil }) else { continue }
+            let sizes = members.map { known[$0] ?? CGSize(width: none, height: none) }
+            out[leaf] = CGSize(width: sizes.map(\.width).max()!, height: sizes.map(\.height).max()!)
         }
-        return a.tree.honoring(needs, in: content(of: f), gap: Metrics.gap)
+        return out
+    }
+
+    /// Makes the frame big enough for windows that will not shrink.
+    private func grown(_ f: CGRect, for a: Arrangement) -> CGRect {
+        let least = a.tree.minimum(limits(minimums, a, none: 0), gap: Metrics.gap)
+        var r = f
+        r.size.width = max(f.width, least.width + 2 * Metrics.rim)
+        r.size.height = max(f.height, least.height + 2 * Metrics.rim)
+        return r == f ? f : r.fitted(in: system.area(for: f))
+    }
+
+    /// A window that cannot fill its slot sits in the middle of it.
+    private func placed(_ id: WindowID, in slot: CGRect) -> CGRect {
+        guard let m = maximums[id] else { return slot }
+        let w = min(slot.width, m.width), h = min(slot.height, m.height)
+        return CGRect(x: slot.midX - w / 2, y: slot.midY - h / 2, width: w, height: h)
+    }
+
+    private func noteFixedSize(_ id: WindowID) {
+        guard let s = system.fixedSize(of: id) else { return }
+        minimums[id] = s; maximums[id] = s
     }
 
     private var leafRects: [WindowID: CGRect] {
@@ -133,7 +164,7 @@ public final class Engine {
 
     public func slot(of id: WindowID) -> CGRect? {
         guard let leaf = arrangement?.leaf(of: id) else { return nil }
-        return zoomed == leaf ? content : leafRects[leaf]
+        return (zoomed == leaf ? content : leafRects[leaf]).map { placed(id, in: $0) }
     }
 
     private func spring(_ r: CGRect, _ stiffness: CGFloat, _ damping: CGFloat) -> RectSpring {
@@ -150,6 +181,7 @@ public final class Engine {
     public func add(_ id: WindowID) {
         guard !contains(id), let b = system.bounds(of: id) else { return }
         remember()
+        noteFixedSize(id)
         guard let arrangement else {
             origins[id] = leaving[id]?.target ?? b
             open(at: b, frame: b.insetBy(dx: -Metrics.rim, dy: -Metrics.rim).fitted(in: system.area(for: b)))
@@ -188,6 +220,7 @@ public final class Engine {
         tiles[id] = nil
         arriving[id] = nil
         minimums[id] = nil
+        maximums[id] = nil
         refusal[id] = nil
         ripples.removeAll { $0.id == id }
         if zoomed == id { zoomed = nil }
@@ -216,8 +249,9 @@ public final class Engine {
         for id in ids where !next.ids.contains(id) { detach(id, sendHome: true) }
         let fresh = next.ids.filter { tiles[$0] == nil }
         if arrangement == nil || glass == nil { open(at: f.insetBy(dx: 30, dy: 30), frame: f) }
+        fresh.forEach(noteFixedSize)
         arrangement = next
-        frame = f.fitted(in: system.area(for: f))
+        frame = grown(f.fitted(in: system.area(for: f)), for: next)
         for id in fresh {
             guard let b = system.bounds(of: id) else { continue }
             origins[id] = leaving[id]?.target ?? b
@@ -291,19 +325,20 @@ public final class Engine {
         guard let arrangement else { return nil }
         let isTile = arrangement.ids.contains(id)
         guard let rest = isTile ? arrangement.removing(id) : arrangement else { return nil }
+        func fit(_ a: Arrangement, _ f: CGRect) -> (Arrangement, CGRect) { (a, grown(f, for: a)) }
         switch drop {
         case .swap(let t):
-            return isTile ? (arrangement.with { $0.swapping(id, t) }, frame) : nil
+            return isTile ? fit(arrangement.with { $0.swapping(id, t) }, frame) : nil
         case .stack(let t):
-            return (rest.stacking(id, on: t), frame)
+            return fit(rest.stacking(id, on: t), frame)
         case .tile(let t, let edge):
-            return (rest.with { $0.splitting(t, with: id, at: edge) }, frame)
+            return fit(rest.with { $0.splitting(t, with: id, at: edge) }, frame)
         case .frame(let edge):
-            if isTile { return (rest.with { $0.adding(id, at: edge, share: rest.tree.ids.count == 1 ? 0.5 : 0.35) }, frame) }
+            if isTile { return fit(rest.with { $0.adding(id, at: edge, share: rest.tree.ids.count == 1 ? 0.5 : 0.35) }, frame) }
             let horizontal = edge.axis == .horizontal
             let want = horizontal ? b.width : b.height
             let have = horizontal ? content.width : content.height
-            return (rest.with { $0.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have)))) },
+            return fit(rest.with { $0.adding(id, at: edge, share: min(0.75, max(0.25, want / (want + have)))) },
                     frame.extended(edge, by: want + Metrics.gap).fitted(in: system.area(for: frame)))
         }
     }
@@ -344,8 +379,8 @@ public final class Engine {
     /// True when the point is on bare glass: the rim or a gap between tiles.
     public func isGlass(at p: CGPoint) -> Bool {
         guard arrangement != nil, frame.contains(p) else { return false }
-        if zoomed != nil { return !content.contains(p) }
-        return !leafRects.values.contains { $0.contains(p) }
+        if let zoomed { return !placed(zoomed, in: content).contains(p) }
+        return !leafRects.contains { placed($0.key, in: $0.value).contains(p) }
     }
 
     private var tabs: [Scene.Tab] {
@@ -383,7 +418,7 @@ public final class Engine {
         pointer = p
         guard arrangement != nil, let b = system.bounds(of: id) else { return }
         magnet.letGo()
-        if contains(id) { focused = id }
+        if contains(id) { focused = id } else { noteFixedSize(id) }
         drag = .window(id, start: b, grab: p, moving: false)
     }
 
@@ -419,7 +454,7 @@ public final class Engine {
         guard case .window(let id, let start, _, let moving) = drag, let b = system.bounds(of: id) else { return }
         guard moving else {
             // Drop any limit learned earlier: this window has just shown what size it accepts.
-            if contains(id), b.size != start.size { minimums[id] = nil }
+            if contains(id), b.size != start.size { minimums[id] = nil; maximums[id] = nil }
             return
         }
         if contains(id) {
@@ -427,7 +462,7 @@ public final class Engine {
             let next = drop(for: p, holding: id).flatMap { outcome(of: $0, for: id, bounds: b) }
             if next != nil { remember(); zoomed = nil }
             launch(id, from: b)
-            if let next { arrangement = next.0 }
+            if let next { (arrangement, frame) = next }
         } else {
             let home = origins.removeValue(forKey: id) ?? start
             guard arrangement != nil, !ignoresDrag, let drop = drop(for: p, holding: id) else { return }
@@ -453,7 +488,8 @@ public final class Engine {
     public func refit() {
         guard arrangement != nil else { return }
         frame = frame.fitted(in: system.area(for: frame))
-        minimums = [:]
+        minimums = [:]; maximums = [:]
+        ids.forEach(noteFixedSize)
     }
 
     /// Drops the frame and leaves every window where it is.
@@ -554,14 +590,15 @@ public final class Engine {
                 if tooWide { m.width = actual.width }
                 if tooTall { m.height = actual.height }
                 minimums[id] = m
-                let needs = Dictionary(uniqueKeysWithValues: arrangement.tree.ids.map { leaf in
-                    let sizes = arrangement.members(of: leaf).compactMap { minimums[$0] }
-                    return (leaf, CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0))
-                })
-                let least = arrangement.tree.minimum(needs, gap: Metrics.gap)
-                frame.size.width = max(frame.width, least.width + 2 * Metrics.rim)
-                frame.size.height = max(frame.height, least.height + 2 * Metrics.rim)
-                frame = frame.fitted(in: system.area(for: frame))
+                frame = grown(frame, for: arrangement)
+            }
+            // A generous margin, because terminals round their size down to whole characters.
+            let tooNarrow = actual.width < wanted.width - 40, tooShort = actual.height < wanted.height - 40
+            if tooNarrow || tooShort {
+                var m = maximums[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
+                if tooNarrow { m.width = actual.width }
+                if tooShort { m.height = actual.height }
+                maximums[id] = m
             }
         }
         // Ask again a few times, then accept what the app chose.
@@ -614,7 +651,7 @@ public final class Engine {
             if near > 0 { pendingDrop = drop(for: pointer, holding: held) }
 
             if frame.distance(to: b) <= Metrics.capture, let pendingDrop, let next = outcome(of: pendingDrop, for: held, bounds: b),
-               let slot = shown(next.0, in: next.1).rects(in: content(of: next.1), gap: Metrics.gap)[held] {
+               let slot = shown(next.0, in: next.1).rects(in: content(of: next.1), gap: Metrics.gap)[held].map({ placed(held, in: $0) }) {
                 if landing == nil || landingFade.value < 0.02 { landing = spring(slot.insetBy(dx: 18, dy: 18), 380, 30) }
                 landing?.target = slot
                 landingFade.target = 1
@@ -648,7 +685,7 @@ public final class Engine {
                 slots[target] = r.extended(edge, by: -min(44, 0.2 * (edge.axis == .horizontal ? r.width : r.height)) * near)
             }
             glass?.target = glassTarget
-            for leaf in arrangement.tree.ids { for id in arrangement.members(of: leaf) { slots[id] = slots[leaf] } }
+            for leaf in arrangement.tree.ids { let slot = slots[leaf]!; for id in arrangement.members(of: leaf) { slots[id] = placed(id, in: slot) } }
 
             for id in tiles.keys {
                 guard let slot = slots[id], id != held, id != pressed else { continue }

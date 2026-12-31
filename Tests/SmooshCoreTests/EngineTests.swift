@@ -9,9 +9,13 @@ final class FakeWindows: WindowSystem {
     init(_ all: [WindowID: CGRect], movesHeldWindow: Bool = false) { self.all = all; self.movesHeldWindow = movesHeldWindow }
     func bounds(of id: WindowID) -> CGRect? { all[id] }
     var minimums: [WindowID: CGSize] = [:]
+    var maximums: [WindowID: CGSize] = [:]
+    var fixed: [WindowID: CGSize] = [:]
+    func fixedSize(of id: WindowID) -> CGSize? { fixed[id] }
     func setBounds(_ r: CGRect, of id: WindowID) {
-        let m = minimums[id] ?? .zero
-        all[id] = CGRect(x: r.minX, y: r.minY, width: max(r.width, m.width), height: max(r.height, m.height))
+        let least = fixed[id] ?? minimums[id] ?? .zero
+        let most = fixed[id] ?? maximums[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
+        all[id] = CGRect(x: r.minX, y: r.minY, width: min(max(r.width, least.width), most.width), height: min(max(r.height, least.height), most.height))
     }
     func area(for r: CGRect) -> CGRect { CGRect(x: 0, y: 30, width: 1500, height: 900) }
 }
@@ -420,5 +424,41 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         let mixed = Setup.list(from: Data((json.dropLast() + ",{\"name\":5}]").utf8))
         #expect(mixed.setups == [good] && mixed.damaged)
         #expect(!Setup.list(from: Data(json.utf8)).damaged)
+    }
+
+    @Test func fixedSizeWindowsKeepTheirSizeAndNeighboursFillTheRest() {
+        w.fixed[2] = w.all[2]!.size
+        let e = pair(), one = w.all[1]!, two = w.all[2]!
+        #expect(two.size == w.fixed[2]!)
+        #expect(two.minX - one.maxX == 12 && two.maxX == e.frame.maxX - 12)
+        #expect(abs(two.midY - e.frame.midY) <= 1, "centred in the taller row")
+        #expect(e.isGlass(at: CGPoint(x: two.midX, y: two.minY - 20)))
+        let grab = CGPoint(x: one.maxX + 6, y: 300)
+        e.beginGlassDrag(at: grab); e.endDrag(at: CGPoint(x: grab.x - 150, y: 300)); settle(e)
+        #expect(w.all[1] == one && w.all[2] == two && e.isIdle)
+    }
+
+    @Test func aFixedWindowTallerThanTheFrameMakesItGrow() {
+        w.all[2]!.size.height = 600
+        w.fixed[2] = w.all[2]!.size
+        let e = pair()
+        #expect(w.all[2]!.height == 600 && e.frame.height == 624)
+        #expect(w.all[2]!.maxY == e.frame.maxY - 12)
+        #expect(w.all[1]!.height == 600)
+    }
+
+    @Test func windowsThatStopGrowingAreCentredWithoutLeavingAHole() {
+        w.maximums[2] = CGSize(width: 400, height: 300)
+        let e = pair()
+        let grab = CGPoint(x: w.all[1]!.maxX + 6, y: 300)
+        e.beginGlassDrag(at: grab); e.endDrag(at: CGPoint(x: grab.x - 150, y: 300)); settle(e)
+        #expect(w.all[2]!.width == 400 && w.all[2]!.minX - w.all[1]!.maxX == 12)
+        #expect(abs(w.all[2]!.midY - e.frame.midY) <= 1 && e.isIdle)
+    }
+
+    @Test func terminalRoundingIsNotMistakenForALimit() {
+        w.maximums[2] = CGSize(width: CGFloat.infinity, height: 385)
+        let e = pair(), top = w.all[2]!.minY
+        #expect(w.all[2]!.height == 385 && top == w.all[1]!.minY)
     }
 }

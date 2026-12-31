@@ -84,15 +84,30 @@ extension Node {
         }
     }
 
-    /// Adjusts ratios so no window gets less room than it accepts, as far as the space allows.
-    public func honoring(_ mins: [WindowID: CGSize], in r: CGRect, gap: CGFloat) -> Node {
-        guard !mins.isEmpty, case .split(let axis, var ratio, let a, let b) = self else { return self }
+    /// The most room this node can use. Side by side, the taller one decides the height.
+    func maximum(_ maxs: [WindowID: CGSize], gap: CGFloat) -> CGSize {
+        switch self {
+        case .leaf(let id): return maxs[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
+        case .split(let axis, _, let a, let b):
+            let p = a.maximum(maxs, gap: gap), q = b.maximum(maxs, gap: gap)
+            return axis == .horizontal ? CGSize(width: p.width + gap + q.width, height: max(p.height, q.height))
+                                       : CGSize(width: max(p.width, q.width), height: p.height + gap + q.height)
+        }
+    }
+
+    /// Adjusts ratios so no window gets less room than it needs or more than it can use, as far as the space allows.
+    public func honoring(_ mins: [WindowID: CGSize], _ maxs: [WindowID: CGSize] = [:], in r: CGRect, gap: CGFloat) -> Node {
+        guard !(mins.isEmpty && maxs.isEmpty), case .split(let axis, var ratio, let a, let b) = self else { return self }
         let p = a.minimum(mins, gap: gap), q = b.minimum(mins, gap: gap)
         let (first, second, length) = axis == .horizontal ? (p.width, q.width, r.width) : (p.height, q.height, r.height)
         let room = max(1, length - gap)
+        let s = a.maximum(maxs, gap: gap), t = b.maximum(maxs, gap: gap)
+        let (firstMost, secondMost) = axis == .horizontal ? (s.width, t.width) : (s.height, t.height)
+        // Only when the other side can take up what is left over.
+        if firstMost + secondMost >= room { ratio = max(min(ratio, firstMost / room), 1 - secondMost / room) }
         ratio = first + second <= room ? min(max(ratio, first / room), 1 - second / room) : first / (first + second)
         let (ra, _, rb) = Node.divide(r, axis, ratio, gap)
-        return .split(axis, ratio, a.honoring(mins, in: ra, gap: gap), b.honoring(mins, in: rb, gap: gap))
+        return .split(axis, ratio, a.honoring(mins, maxs, in: ra, gap: gap), b.honoring(mins, maxs, in: rb, gap: gap))
     }
 }
 

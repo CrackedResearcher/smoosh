@@ -56,6 +56,7 @@ The app is signed for your Mac only. After a rebuild, macOS may want Accessibili
 ## Known limits
 
 - One frame at a time.
+- Apps with a fixed size sit in the middle of their space, with glass around them.
 - Windows overlap only when their minimum sizes together are bigger than the screen.
 - Saved setups only find windows on the current desktop.
 - Matching windows uses one private macOS call, so this can't go on the Mac App Store as is.

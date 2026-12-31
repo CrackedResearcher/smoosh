@@ -99,9 +99,21 @@ final class LiveDesktop: Desktop {
     }
 
     func canTile(_ id: WindowID) -> Bool {
-        guard let e = mover(for: id)?.element else { return false }
+        guard let e = mover(for: id)?.element, isSettable(kAXPositionAttribute, e) else { return false }
+        // Fixed-size app windows are welcome; dialogs and palettes are not.
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, kAXSubroleAttribute as CFString, &v)
+        return isSettable(kAXSizeAttribute, e) || v as? String == kAXStandardWindowSubrole
+    }
+
+    private func isSettable(_ attribute: String, _ e: AXUIElement) -> Bool {
         var ok: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(e, kAXSizeAttribute as CFString, &ok) == .success && ok.boolValue
+        return AXUIElementIsAttributeSettable(e, attribute as CFString, &ok) == .success && ok.boolValue
+    }
+
+    func fixedSize(of id: WindowID) -> CGSize? {
+        guard let e = mover(for: id)?.element, !isSettable(kAXSizeAttribute, e) else { return nil }
+        return bounds(of: id)?.size
     }
 
     private func mover(for id: WindowID) -> Mover? {
