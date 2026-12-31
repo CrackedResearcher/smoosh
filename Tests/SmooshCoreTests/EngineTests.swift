@@ -584,4 +584,21 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         #expect(w.all[2]!.size == CGSize(width: 340, height: 360))
         #expect(w.all[2]!.minX - w.all[1]!.maxX == 12 && e.isIdle)
     }
+
+    @Test func aRealLimitDoesNotHideALaterStall() {
+        let e = pair()
+        w.minimums[2] = CGSize(width: 350, height: 100)
+        moveGap(150, e); settle(e); settle(e)
+        #expect(w.all[2]!.width == 350)
+        moveGap(-200, e); settle(e); settle(e)
+        let wide = w.all[2]!.width
+        #expect(wide == 550)
+        w.frozen = [2]
+        moveGap(200, e)
+        for _ in 0..<300 { _ = e.tick(1 / 120) }
+        w.frozen = []
+        settle(e); settle(e)
+        #expect(w.all[2]!.width == 350, "it can shrink again once the app wakes up")
+        #expect(e.isIdle && !e.isWaitingForWindows)
+    }
 }

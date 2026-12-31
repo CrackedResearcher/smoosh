@@ -189,7 +189,7 @@ public final class Engine {
             if shrank { minimums[id] = nil }
             if grew { maximums[id] = nil }
             // Bounded, because a window that ties its height to its width could otherwise change its answer forever.
-            doubts[id] = shrank || grew ? (doubts[id] ?? 0) + 1 : Engine.maxDoubts
+            doubts[id] = shrank || grew ? (doubts[id] ?? 0) + 1 : nil
         }
     }
 
