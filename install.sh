@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs the latest Smoosh release. SMOOSH_ZIP and SMOOSH_DIR override the download and the folder, for testing.
+# Installs the latest Smoosh release. SMOOSH_ZIP (a URL) and SMOOSH_DIR override the download and the folder, for testing.
 set -euo pipefail
 
 main() {
@@ -7,9 +7,14 @@ main() {
   local dir="${SMOOSH_DIR:-/Applications}"
 
   [ "$(uname -s)" = Darwin ] || fail "Smoosh only runs on a Mac."
-  [ "$(uname -m)" = arm64 ] || fail "Smoosh needs a Mac with Apple silicon."
+  # Not uname, which says x86_64 when the shell itself runs under Rosetta.
+  [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || fail "Smoosh needs a Mac with Apple silicon."
   [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ] || fail "Smoosh needs macOS 26 or newer."
-  if [ ! -w "$dir" ]; then dir="$HOME/Applications"; mkdir -p "$dir"; fi
+  if [ ! -w "$dir" ]; then
+    [ -z "${SMOOSH_DIR:-}" ] || fail "Can't write to $dir."
+    dir="$HOME/Applications"
+    mkdir -p "$dir"
+  fi
 
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
@@ -19,9 +24,24 @@ main() {
   ditto -x -k "$tmp/Smoosh.zip" "$tmp/new"
   codesign --verify "$tmp/new/Smoosh.app" 2>/dev/null || fail "The download is damaged. Try again."
 
-  pkill -f "^$dir/Smoosh.app/Contents/MacOS/Smoosh" 2>/dev/null || true
-  rm -rf "$dir/Smoosh.app"
-  mv "$tmp/new/Smoosh.app" "$dir/Smoosh.app"
+  local app="$dir/Smoosh.app" new="$dir/.Smoosh.new" old="$dir/.Smoosh.old"
+  rm -rf "$new" "$old"
+  mv "$tmp/new/Smoosh.app" "$new" || fail "Could not copy Smoosh to $dir."
+
+  local running="^$app/Contents/MacOS/Smoosh"
+  pkill -f "$running" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$running" >/dev/null || break
+    sleep 0.2
+  done
+
+  # The old app stays until the new one is in place.
+  [ ! -e "$app" ] || mv "$app" "$old"
+  if ! mv "$new" "$app"; then
+    [ ! -e "$old" ] || mv "$old" "$app"
+    fail "Could not install Smoosh. Your old copy is still there."
+  fi
+  rm -rf "$old"
 
   echo "Installed in $dir."
   if [ -z "${SMOOSH_DIR:-}" ]; then

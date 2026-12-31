@@ -4,7 +4,7 @@
 
 **The tiling manager the Mac should have had built in.**
 
-Drag a window near another one and the glass reaches out for it. Get close enough and they snap together with a little thunk. Pull hard and they come apart again. Shake the whole thing and every window flies back to where it was.
+Put a window in a glass frame, then drag another one near it and the glass reaches out. Get close enough and they snap together with a little thunk. Pull hard and they come apart again. Shake the whole thing and every window flies back to where it was.
 
 ## Install
 
@@ -36,6 +36,8 @@ Click a window and press `⌃⌥J`. Then drag another window next to it.
 | `⌃⌥⌫` | Break apart |
 
 ## Build it yourself
+
+You need Swift 6.2 or newer, which comes with Apple's Command Line Tools.
 
     git clone https://github.com/CrackedResearcher/smoosh
     cd smoosh
