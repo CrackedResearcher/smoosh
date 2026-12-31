@@ -1,5 +1,4 @@
 import AppKit
-import Carbon.HIToolbox
 import SmooshCore
 
 final class LiveController: NSObject {
@@ -10,6 +9,9 @@ final class LiveController: NSObject {
     private var dragging: WindowID?
     private var onGlass = false
     private var swallowRightUp = false
+    private var isOpening = false
+    private var lastSaved: (Arrangement, CGRect)?
+    private var missing: Set<WindowID> = []
 
     override init() {
         stage = Stage(desktop: desktop)
@@ -30,15 +32,42 @@ final class LiveController: NSObject {
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         self.tap = tap
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
-        registerHotKey()
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            // The new app's windows are reordered just after this notice.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                guard let self, self.dragging == nil else { return }
+                self.stage.syncFocus()
+                if let id = self.stage.engine.focused { self.stage.arrange(front: id) }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.reset()
+            self?.stage.screensChanged()
+        }
         Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in self?.housekeeping() }
         return true
     }
 
-    func toggleFrontWindow() {
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-              let w = WindowInfo.onScreen().first(where: { $0.pid == pid && $0.layer == 0 }), desktop.canTile(w.id) else { NSSound.beep(); return }
-        stage.engine.contains(w.id) ? stage.remove(w.id) : stage.add(w.id)
+    func saveSetup(named name: String) -> Bool {
+        guard let s = snapshot(name) else { return false }
+        SetupStore.all = SetupStore.all.filter { $0.name != name } + [s]
+        return true
+    }
+
+    private func snapshot(_ name: String) -> Setup? {
+        guard let a = stage.engine.arrangement else { return nil }
+        return Setup(name: name, frame: stage.engine.frame, arrangement: a) { self.desktop.describe($0) }
+    }
+
+    func open(_ setup: Setup) {
+        guard !isOpening else { return }
+        isOpening = true
+        Task { @MainActor in
+            let found = await desktop.windows(for: setup.apps)
+            isOpening = false
+            guard let a = setup.arrangement.renaming({ found[$0] }) else { NSSound.beep(); return }
+            stage.adopt(a, frame: setup.frame)
+        }
     }
 
     /// Returns true to swallow the event.
@@ -46,16 +75,19 @@ final class LiveController: NSObject {
         let p = event.location
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
+            // The button may have come up while we were cut off.
+            reset()
             if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
         case .leftMouseDown:
-            guard !stage.engine.ids.isEmpty else { return false }
+            reset()
+            guard !stage.engine.ids.isEmpty, stage.isShowing else { return false }
             switch desktop.hit(p, stage: stage) {
             case .glass:
                 onGlass = true
-                if event.getIntegerValueField(.mouseEventClickState) == 2 { stage.engine.evenOut(at: p) } else { stage.engine.beginGlassDrag(at: p) }
-                stage.wake()
+                stage.glassDown(at: p, clicks: Int(event.getIntegerValueField(.mouseEventClickState)))
                 return true
             case .window(let w):
+                guard stage.engine.contains(w.id) || desktop.canTile(w.id) else { return false }
                 dragging = w.id
                 stage.engine.beginWindowDrag(w.id, at: p); stage.wake()
             case .nothing: break
@@ -69,11 +101,15 @@ final class LiveController: NSObject {
         case .leftMouseUp:
             guard onGlass || dragging != nil else { return false }
             nudge(event)
+            stage.engine.ignoresDrag = event.flags.contains(.maskAlternate)
             stage.engine.endDrag(at: p); stage.wake()
             let front = dragging, ours = onGlass
             dragging = nil; onGlass = false; stage.engine.ignoresDrag = false
             // Give the clicked app a moment to come forward first.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [stage] in stage.arrange(front: ours ? stage.engine.ids.first : front) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [stage] in
+                stage.arrange(front: ours ? stage.engine.focused ?? stage.engine.tree?.ids.first : front)
+                stage.syncFocus()
+            }
             return ours
         case .rightMouseDown:
             guard case .window(let w) = desktop.hit(p, stage: stage),
@@ -90,6 +126,12 @@ final class LiveController: NSObject {
         return false
     }
 
+    private func reset() {
+        guard onGlass || dragging != nil else { return }
+        onGlass = false; dragging = nil
+        stage.engine.cancelDrag(); stage.wake()
+    }
+
     /// Shifts the drag by the magnet's offset, so macOS carries the window a little ahead of the hand.
     private func nudge(_ event: CGEvent) {
         let o = stage.engine.heldOffset
@@ -99,17 +141,14 @@ final class LiveController: NSObject {
 
     private func housekeeping() {
         guard dragging == nil, !onGlass, !stage.engine.ids.isEmpty else { return }
-        for id in stage.engine.ids where desktop.isGone(id) { stage.remove(id) }
+        let visible = stage.isShowing
+        // Seen missing twice in a row, because windows blink out briefly while Spaces slide.
+        let gone = Set(stage.engine.ids.filter { desktop.isGone($0, othersVisible: visible) })
+        for id in gone.intersection(missing) { stage.remove(id, sendHome: false) }
+        missing = gone
+        guard visible else { return }
+        stage.syncFocus()
         stage.arrange()
-    }
-
-    private func registerHotKey() {
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, me in
-            Unmanaged<LiveController>.fromOpaque(me!).takeUnretainedValue().toggleFrontWindow()
-            return noErr
-        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
-        var ref: EventHotKeyRef?
-        RegisterEventHotKey(UInt32(kVK_ANSI_J), UInt32(controlKey | optionKey), EventHotKeyID(signature: 0x4A4C_5459, id: 1), GetApplicationEventTarget(), 0, &ref)
+        if let now = stage.engine.arrangement, lastSaved.map({ $0 != (now, stage.engine.frame) }) ?? true { lastSaved = (now, stage.engine.frame); SetupStore.last = snapshot("Last frame") }
     }
 }

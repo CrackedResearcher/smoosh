@@ -6,7 +6,7 @@ import SmooshCore
 final class Feel {
     static let shared = Feel()
     static var soundOn: Bool {
-        get { UserDefaults.standard.object(forKey: "sound") as? Bool ?? true }
+        get { UserDefaults.standard.bool(forKey: "sound") }
         set { UserDefaults.standard.set(newValue, forKey: "sound") }
     }
 

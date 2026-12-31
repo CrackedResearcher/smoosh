@@ -2,7 +2,7 @@ import CoreGraphics
 
 public typealias WindowID = UInt32
 
-public enum Axis: Sendable { case horizontal, vertical }
+public enum Axis: String, Codable, Sendable { case horizontal, vertical }
 
 public enum Edge: CaseIterable, Sendable {
     case left, right, top, bottom
@@ -11,7 +11,7 @@ public enum Edge: CaseIterable, Sendable {
 }
 
 /// A binary split tree. All rects are in top-left-origin screen coordinates.
-public indirect enum Node: Equatable, Sendable {
+public indirect enum Node: Equatable, Codable, Sendable {
     case leaf(WindowID)
     case split(Axis, CGFloat, Node, Node)
 
@@ -105,6 +105,7 @@ public enum Drop: Equatable, Sendable {
     case frame(Edge)
     case tile(WindowID, Edge)
     case swap(WindowID)
+    case stack(WindowID)
 }
 
 extension CGRect {

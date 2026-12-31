@@ -76,6 +76,7 @@ private final class Mover {
 
 final class LiveDesktop: Desktop {
     private var movers: [WindowID: Mover] = [:]
+    private var misses: [WindowID: CFTimeInterval] = [:]
 
     // macOS owns a real window while it is being dragged; LiveController nudges the drag itself instead.
     let movesHeldWindow = false
@@ -84,38 +85,134 @@ final class LiveDesktop: Desktop {
     func setBounds(_ r: CGRect, of id: WindowID) { mover(for: id)?.move(to: r) }
     func area(for r: CGRect) -> CGRect { flip(screen(for: r).visibleFrame).insetBy(dx: 6, dy: 6) }
 
-    func isGone(_ id: WindowID) -> Bool {
+    func isGone(_ id: WindowID, othersVisible: Bool) -> Bool {
         guard let info = WindowInfo.one(id) else { movers[id] = nil; return true }
         if info.onScreen { return false }
-        // Off screen can also just mean another Space, so ask before letting go of it.
+        // Off screen while its neighbours are visible: closed but kept alive, minimised, full screen or moved to another Space.
+        if othersVisible { return true }
         return NSRunningApplication(processIdentifier: info.pid)?.isHidden == true || mover(for: id)?.isMinimized == true
     }
 
+    func isShowing(_ ids: [WindowID]) -> Bool {
+        let set = Set(ids)
+        return WindowInfo.onScreen().contains { set.contains($0.id) }
+    }
+
     func canTile(_ id: WindowID) -> Bool {
-        guard let e = mover(for: id)?.element else { return false }
+        guard let e = mover(for: id)?.element, isSettable(kAXPositionAttribute, e) else { return false }
+        // Fixed-size app windows are welcome; dialogs and palettes are not.
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, kAXSubroleAttribute as CFString, &v)
+        return isSettable(kAXSizeAttribute, e) || v as? String == kAXStandardWindowSubrole
+    }
+
+    private func isSettable(_ attribute: String, _ e: AXUIElement) -> Bool {
         var ok: DarwinBoolean = false
-        return AXUIElementIsAttributeSettable(e, kAXSizeAttribute as CFString, &ok) == .success && ok.boolValue
+        return AXUIElementIsAttributeSettable(e, attribute as CFString, &ok) == .success && ok.boolValue
+    }
+
+    func fixedSize(of id: WindowID) -> CGSize? {
+        guard let e = mover(for: id)?.element, !isSettable(kAXSizeAttribute, e) else { return nil }
+        return bounds(of: id)?.size
     }
 
     private func mover(for id: WindowID) -> Mover? {
         if let m = movers[id] { return m }
-        guard let pid = WindowInfo.one(id)?.pid else { return nil }
+        // A failed lookup is slow and runs on the main thread, so do not repeat it every frame.
+        if let missed = misses[id], CACurrentMediaTime() - missed < 2 { return nil }
+        guard let pid = WindowInfo.one(id)?.pid, pid != getpid() else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
+        AXUIElementSetMessagingTimeout(app, 0.15)
         var v: CFTypeRef?
         AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &v)
         for e in v as? [AXUIElement] ?? [] {
             var n: CGWindowID = 0
             if _AXUIElementGetWindow(e, &n) == .success, n == id {
-                let m = Mover(e); movers[id] = m; return m
+                let m = Mover(e); movers[id] = m; misses[id] = nil; return m
             }
         }
+        misses[id] = CACurrentMediaTime()
         return nil
+    }
+
+    func focus(_ id: WindowID) {
+        guard let e = mover(for: id)?.element, let pid = WindowInfo.one(id)?.pid else { return }
+        AXUIElementSetAttributeValue(e, kAXMainAttribute as CFString, kCFBooleanTrue)
+        AXUIElementPerformAction(e, kAXRaiseAction as CFString)
+        NSRunningApplication(processIdentifier: pid)?.activate()
+    }
+
+    /// Includes menu bar apps such as Tailscale, which have real windows but no Dock icon.
+    private func ordinary() -> [WindowInfo] {
+        WindowInfo.onScreen().filter {
+            $0.layer == 0 && $0.bounds.width > 120 && $0.bounds.height > 100
+                && $0.pid != getpid() && (NSRunningApplication(processIdentifier: $0.pid)?.activationPolicy ?? .prohibited) != .prohibited
+        }
+    }
+
+    func front() -> WindowID? {
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let w = ordinary().first(where: { $0.pid == pid }), canTile(w.id) else { return nil }
+        return w.id
+    }
+
+    func candidates() -> [Candidate] {
+        ordinary().prefix(16).filter { canTile($0.id) }.compactMap { w in
+            guard let app = NSRunningApplication(processIdentifier: w.pid), let icon = app.icon else { return nil }
+            return Candidate(id: w.id, name: app.localizedName ?? "Window", icon: icon)
+        }
+    }
+
+    private var accents: [pid_t: NSColor] = [:]
+    func accent(of id: WindowID) -> NSColor {
+        guard let pid = WindowInfo.one(id)?.pid else { return .white }
+        if let c = accents[pid] { return c }
+        let c = NSRunningApplication(processIdentifier: pid)?.icon?.liveliestColor ?? .white
+        accents[pid] = c
+        return c
+    }
+
+    private func title(of id: WindowID) -> String {
+        guard let e = mover(for: id)?.element else { return "" }
+        var v: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, kAXTitleAttribute as CFString, &v)
+        return v as? String ?? ""
+    }
+
+    func describe(_ id: WindowID) -> Setup.App? {
+        guard let pid = WindowInfo.one(id)?.pid, let b = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
+        return Setup.App(bundle: b, title: title(of: id))
+    }
+
+    /// Finds a window for each app in a setup, opening apps that are not running. Gives up on stragglers after 8 seconds.
+    @MainActor func windows(for apps: [Setup.App]) async -> [WindowID: WindowID] {
+        var found: [WindowID: WindowID] = [:], opened: Set<String> = []
+        for _ in 0..<27 {
+            let open = ordinary().filter { !found.values.contains($0.id) && canTile($0.id) }
+                .map { (id: $0.id, bundle: NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier, title: title(of: $0.id)) }
+            // Exact titles first, so two windows of one app do not swap places.
+            for exact in [true, false] {
+                for (i, app) in apps.enumerated() where found[WindowID(i)] == nil {
+                    if let w = open.first(where: { w in w.bundle == app.bundle && !found.values.contains(w.id) && (!exact || w.title == app.title) }) {
+                        found[WindowID(i)] = w.id
+                    }
+                }
+            }
+            if found.count == apps.count { break }
+            for (i, app) in apps.enumerated() where found[WindowID(i)] == nil && opened.insert(app.bundle).inserted {
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app.bundle) else { continue }
+                let how = NSWorkspace.OpenConfiguration()
+                how.activates = false
+                _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: how)
+            }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return found
     }
 
     func arrange(glass: NSPanel, tiles: [WindowID], front: WindowID?) {
         let set = Set(tiles)
-        let stack = WindowInfo.onScreen().filter { $0.layer == 0 && $0.id != WindowID(glass.windowNumber) }
+        let stack = WindowInfo.onScreen().filter { $0.layer == 0 && $0.id != WindowID(max(0, glass.windowNumber)) }
         guard let lowest = stack.lastIndex(where: { set.contains($0.id) }) else { return }
         let area = tiles.compactMap { id in stack.first { $0.id == id }?.bounds }.reduce(CGRect.null) { $0.union($1) }
         let covered = stack[..<lowest].contains { !set.contains($0.id) && $0.bounds.intersects(area) }
@@ -156,5 +253,27 @@ final class LiveDesktop: Desktop {
         case kAXStaticTextRole, kAXGroupRole, kAXTabGroupRole, kAXSplitGroupRole: return y < 30
         default: return false
         }
+    }
+}
+
+extension NSImage {
+    /// The most colourful part of an app icon, brightened so it reads as light.
+    var liveliestColor: NSColor {
+        let n = 16
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: n, pixelsHigh: n, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return .white }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        draw(in: NSRect(x: 0, y: 0, width: n, height: n))
+        NSGraphicsContext.restoreGraphicsState()
+        var bins = [(weight: CGFloat, hue: CGFloat)](repeating: (0, 0), count: 12)
+        for x in 0..<n { for y in 0..<n {
+            guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.alphaComponent > 0.5 else { continue }
+            let w = c.saturationComponent * c.brightnessComponent, b = min(11, Int(c.hueComponent * 12))
+            guard w > 0.25 else { continue }
+            bins[b].weight += w; bins[b].hue += c.hueComponent * w
+        } }
+        guard let best = bins.max(by: { $0.weight < $1.weight }), best.weight > 4 else { return .white }
+        return NSColor(deviceHue: best.hue / best.weight, saturation: 0.55, brightness: 1, alpha: 1)
     }
 }
