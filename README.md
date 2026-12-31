@@ -1,66 +1,81 @@
+<p align="center"><img src="Resources/icon.png" width="128" alt="Smoosh icon"></p>
+
 # Smoosh
 
-A tiling window manager for macOS where windows pull each other in like magnets, held together by glass.
+I wanted a tiling window manager for my Mac that felt nice to use. Most of them feel like filling in a spreadsheet. So in this one, windows are magnets wrapped in jelly.
 
-Needs macOS 26 or later (it uses Apple's Liquid Glass) and the Swift 6.2 tools or newer.
+Drag a window near another one and the glass reaches out for it. Get close enough and they snap together with a little thunk. Pull hard and they come apart again. Shake the whole thing and every window flies back to where it was.
 
-## Try the demo
+It's early, and I use it on my own Mac. Expect a few rough edges.
+
+## Try it
+
+You need macOS 26, because it uses Apple's Liquid Glass, and Swift 6.2 or newer.
 
     scripts/build-app.sh
     open -n dist/Smoosh.app --args --demo
 
-The demo uses its own stand-in windows and needs no permissions. After the short walkthrough you can drag everything yourself. Press "Close demo" to leave.
+That opens a demo with pretend windows, so you can play with it before giving it any permissions. It shows you around for a bit, then it's all yours.
 
-## Use it with your own windows
+When you want it on your real windows:
 
     open dist/Smoosh.app
 
-macOS asks for Accessibility access, which it needs to move other apps' windows. The app then lives in the menu bar.
+macOS will ask for Accessibility access, because that's the only way an app can move other apps' windows. After that, Smoosh lives in your menu bar.
 
-| To do this | Do this |
+## How to use it
+
+**Start a frame.** Click a window and press `⌃⌥J`. Or right-click an empty bit of its title bar and pick "Put in tiling frame". If the app has its own menu there, hold `⌥` and right-click anywhere in the window.
+
+**Add more windows.** Drag one close and let go. You can also throw it at the frame, which is more fun. Hold `⌥` while dragging if you just want to get past without joining.
+
+**Move things around.**
+
+- Drag the gap between two windows to resize them. It clicks into halves and thirds, and a double-click makes them even.
+- Drop a window onto the middle of another to swap them.
+- Drop it onto another window's title bar to stack them. Little bars appear on top, and you click those to switch.
+- Drag the glass edge to move the whole frame.
+
+**Get out.** Drag a window well away from the frame to free it, or shake the frame by its glass edge to break everything apart. Didn't mean to? `⌃⌥Z`.
+
+**Save a setup.** Got your windows just right? Choose "Save this setup" from the menu bar. Next time, Smoosh opens those apps and puts them back.
+
+### Shortcuts
+
+| Keys | What happens |
 | --- | --- |
-| Start a frame | Right-click an empty part of a title bar, then "Put in tiling frame". Option + right-click works anywhere in the window |
-| Add a window | Drag it close and let go, throw it at the frame, or click it in the bar that appears |
-| Drag past without joining | Hold Option |
-| Stack windows in one spot | Drop one on another's title bar. Click the small bars above to switch |
-| Swap two tiles | Drop one onto the middle of the other |
-| Resize | Drag the gap, or any window's own edge. Gaps click into halves and thirds; double-click one to even it out |
-| Move the whole frame | Drag its glass edge |
-| Take a window out | Drag it well outside the frame, or use the right-click menu |
-| Break everything apart | Shake the frame by its glass edge. Windows fly back to where they were |
-| Save a setup | Menu bar icon, then "Save this setup". Smoosh reopens those apps and puts them in place |
+| `⌃⌥J` | Put the front window in, or take it out |
+| `⌃⌥` arrows | Move between windows |
+| `⌃⌥⇧` arrows | Swap windows |
+| `⌃⌥↩` | Fill the frame with one window, and back |
+| `⌃⌥=` | Make everything even |
+| `⌃⌥⇥` | Next window in the stack |
+| `⌃⌥⌫` | Break apart |
+| `⌃⌥Z` | Undo |
+| `⌃⌥1` to `⌃⌥5` | Open a saved setup |
 
-| Shortcut | Action |
-| --- | --- |
-| Control + Option + J | Put the front window in or out |
-| Control + Option + arrows | Move between windows (add Shift to swap them) |
-| Control + Option + Return | Fill the frame with one window, and back |
-| Control + Option + = | Even sizes |
-| Control + Option + Tab | Next window in a stack |
-| Control + Option + Delete | Break apart |
-| Control + Option + Z | Undo |
-| Control + Option + 1 to 5 | Open a saved setup |
+Too bouncy? Too loud? Magnet strength, wobble, gap size and sounds are all in Settings.
 
-Magnet strength, wobble, gap size, sounds and open at login are in Settings.
+## Things that don't work yet
 
-The app is signed for your Mac only. After a rebuild, macOS may want Accessibility access switched off and on again.
+- You get one frame at a time.
+- Saved setups only find windows on the desktop you're on.
+- Some apps refuse to change size. Smoosh leaves them at the size they want and centres them, so you'll see some glass around them.
+- If your windows all insist on being huge and don't fit on the screen together, they'll overlap.
+- After you rebuild the app, macOS may stop trusting it. Turn Accessibility off and on again for Smoosh.
 
 ## How the jelly works
 
-- `Magnet.swift`: two bodies attract with an inverse-square pull while springs hold them back. That gives a tipping point: windows lean, then snap shut, and need a longer tug to separate. Momentum is shared on impact.
-- `Engine.swift`: an impact squashes the glass and ripples through the tiles, nearest first.
-- `Feel.swift`: the sounds and trackpad taps.
-- `Layout.swift`: the split tree that decides where windows go. `Arrangement.swift` adds stacks and saved setups.
-- `Stage.swift`: draws the glass. macOS melts nearby pieces together.
+If you're curious, or want to mess with it:
 
-## Known limits
+The magnet is in `Magnet.swift`. The pull gets much stronger as two windows get closer, while springs try to hold them back. At some point the pull wins and they snap. That's also why it takes a proper tug to separate them.
 
-- One frame at a time.
-- Apps with a fixed size sit in the middle of their space, with glass around them.
-- Windows overlap only when their minimum sizes together are bigger than the screen.
-- Saved setups only find windows on the current desktop.
-- Matching windows uses one private macOS call, so this can't go on the Mac App Store as is.
+When they hit, `Engine.swift` squashes the glass and sends a ripple through the other windows, nearest first. macOS does the actual melting of the glass, and `Stage.swift` tells it where. The sounds in `Feel.swift` are made with a bit of maths, so there are no audio files.
 
-## Tests
+`Layout.swift` and `Arrangement.swift` decide who goes where.
+
+To run the tests:
 
     scripts/test.sh
+
+One warning if you plan to ship something based on this: it uses a private macOS call to match up windows, so the App Store won't take it.

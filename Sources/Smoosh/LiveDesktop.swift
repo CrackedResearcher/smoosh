@@ -158,7 +158,9 @@ final class LiveDesktop: Desktop {
     }
 
     func candidates() -> [Candidate] {
-        ordinary().filter { canTile($0.id) }.prefix(10).compactMap { w in
+        var usable: [WindowInfo] = []
+        for w in ordinary() where usable.count < 10 && canTile(w.id) { usable.append(w) }
+        return usable.compactMap { w in
             guard let app = NSRunningApplication(processIdentifier: w.pid), let icon = app.icon else { return nil }
             return Candidate(id: w.id, name: app.localizedName ?? "Window", icon: icon)
         }

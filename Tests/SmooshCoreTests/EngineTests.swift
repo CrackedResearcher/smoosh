@@ -13,8 +13,15 @@ final class FakeWindows: WindowSystem {
     var fixed: [WindowID: CGSize] = [:]
     func fixedSize(of id: WindowID) -> CGSize? { fixed[id] }
     var frozen: Set<WindowID> = []
+    var aspect: [WindowID: CGFloat] = [:]
+    private(set) var changes = 0
     func setBounds(_ r: CGRect, of id: WindowID) {
         if frozen.contains(id) { return }
+        if r.size != all[id]?.size { changes += 1 }
+        if let a = aspect[id] {
+            all[id] = CGRect(x: r.minX, y: r.minY, width: r.width, height: (r.width / a).rounded())
+            return
+        }
         let least = fixed[id] ?? minimums[id] ?? .zero
         let most = fixed[id] ?? maximums[id] ?? CGSize(width: CGFloat.infinity, height: .infinity)
         all[id] = CGRect(x: r.minX, y: r.minY, width: min(max(r.width, least.width), most.width), height: min(max(r.height, least.height), most.height))
@@ -515,12 +522,35 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
         w.maximums[2] = CGSize(width: 400, height: 300)
         let e = pair(); settle(e)
         w.maximums[2] = nil
-        let start = w.all[2]!, frame = e.frame, slotBottom = frame.maxY - 12
+        let start = w.all[2]!, frame = e.frame
+        #expect(frame.height == 424)
         e.beginWindowDrag(2, at: CGPoint(x: start.midX, y: start.maxY))
         for i in 1...50 { w.all[2]!.size.height = 300 + CGFloat(i * 3); e.movePointer(to: CGPoint(x: start.midX, y: start.maxY + CGFloat(i * 3))); _ = e.tick(1 / 120) }
-        let bottom = w.all[2]!.maxY
-        e.endDrag(at: CGPoint(x: start.midX, y: bottom)); settle(e)
-        #expect(abs(e.frame.height - frame.height - (bottom - slotBottom)) <= 1)
+        e.endDrag(at: CGPoint(x: start.midX, y: start.maxY + 150)); settle(e)
+        #expect(w.all[2]!.height == 450 && e.frame.height == 474)
+    }
+
+    @Test(arguments: [300.0, 620.0, 700.0]) func aLockedShapeSettlesInsteadOfFlickering(neighbour: CGFloat) {
+        w.aspect[2] = 16.0 / 9
+        w.all[2]!.size = CGSize(width: 400, height: 225)
+        w.minimums[1] = CGSize(width: neighbour, height: 100)
+        let e = pair()
+        for _ in 0..<6 { settle(e) }
+        let settled = w.changes
+        for _ in 0..<12 { settle(e) }
+        #expect(w.changes == settled, "no more size changes after 30 seconds")
+        #expect(e.isIdle && !e.isWaitingForWindows)
+        #expect(w.all[2]!.minX >= w.all[1]!.maxX)
+    }
+
+    @Test func aRoundingTerminalCanStillShrinkTheFrame() {
+        let e = pair(), start = w.all[2]!, frame = e.frame
+        w.all[2]!.size.width -= 4
+        let pressed = w.all[2]!
+        e.beginWindowDrag(2, at: CGPoint(x: pressed.maxX, y: 300))
+        for i in 1...20 { w.all[2]!.size.width = pressed.width - CGFloat(i * 4); e.movePointer(to: CGPoint(x: pressed.maxX - CGFloat(i * 4), y: 300)); _ = e.tick(1 / 120) }
+        e.endDrag(at: CGPoint(x: pressed.maxX - 80, y: 300)); settle(e)
+        #expect(e.frame.width == frame.width - 84 && w.all[2]!.width == start.width - 84)
     }
 
     @Test func resizingACentredWindowLeavesTheFrameAlone() {
@@ -537,11 +567,12 @@ func dragWindow(_ id: WindowID, by d: CGVector, _ e: Engine, _ w: FakeWindows) {
     }
 
     @Test func pullingAnOuterEdgeGrowsTheFrameByThatMuch() {
-        let e = pair(), frame = e.frame, start = w.all[2]!
+        let e = pair(), frame = e.frame, start = w.all[2]!, neighbour = w.all[1]!
         e.beginWindowDrag(2, at: CGPoint(x: start.maxX, y: 300))
         for i in 1...10 { w.all[2]!.size.width = start.width + CGFloat(i * 3); e.movePointer(to: CGPoint(x: start.maxX + CGFloat(i * 3), y: 300)); _ = e.tick(1 / 120) }
         e.endDrag(at: CGPoint(x: start.maxX + 30, y: 300)); settle(e)
         #expect(e.frame == CGRect(x: frame.minX, y: frame.minY, width: frame.width + 30, height: frame.height))
+        #expect(w.all[1] == neighbour && w.all[2]!.width == start.width + 30)
     }
 
     @Test func aFixedWindowThatChangesItsOwnSizeIsFollowed() {

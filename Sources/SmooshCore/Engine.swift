@@ -91,10 +91,12 @@ public final class Engine {
     private var minimums: [WindowID: CGSize] = [:]
     private var maximums: [WindowID: CGSize] = [:]
     private var fixed: Set<WindowID> = []
-    private var rechecks: [WindowID: (due: CGFloat, asked: Bool)] = [:]
-    private var rechecked: Set<WindowID> = []
+    private var rechecks: [WindowID: (due: CGFloat, asked: Bool, size: CGSize)] = [:]
+    private var doubts: [WindowID: Int] = [:]
+    private static let maxDoubts = 3
     private var frameAtPress = CGRect.zero
     private var slotAtPress = CGRect.zero
+    private var roomAtPress = CGSize.zero
     private var refusal: [WindowID: CGFloat] = [:]
     private var firstAnswer: [WindowID: CGSize] = [:]
     private var history: [Snapshot] = []
@@ -162,22 +164,22 @@ public final class Engine {
 
     private func forgetLimits(_ id: WindowID) {
         minimums[id] = nil; maximums[id] = nil
-        fixed.remove(id); rechecks[id] = nil; rechecked.remove(id)
+        fixed.remove(id); rechecks[id] = nil; doubts[id] = nil
     }
 
-    /// Asks once more, a little later, for the size a window seemed to refuse. A slow app complies; a stubborn one does not move.
+    /// Asks again, a little later, for the exact size a window refused. A slow app complies; a stubborn one does not move.
     private func recheckLimits() {
-        guard !rechecks.isEmpty, let arrangement else { return }
+        guard !rechecks.isEmpty, arrangement != nil else { return }
         if drag != nil {
-            for id in rechecks.keys { rechecks[id] = (clock + 2, false) }
+            for id in rechecks.keys { rechecks[id]!.due = clock + 2; rechecks[id]!.asked = false }
             return
         }
-        let plain = arrangement.tree.rects(in: content, gap: Metrics.gap)
         for (id, check) in rechecks where clock >= check.due {
-            guard let actual = system.bounds(of: id), let leaf = arrangement.leaf(of: id), let slot = zoomed == leaf ? content : plain[leaf] else { rechecks[id] = nil; continue }
+            guard let actual = system.bounds(of: id) else { rechecks[id] = nil; continue }
             if !check.asked {
-                rechecks[id] = (clock + 1.2, true)
-                system.setBounds(CGRect(origin: actual.origin, size: slot.size).rounded, of: id)
+                rechecks[id]!.due = clock + 1.2
+                rechecks[id]!.asked = true
+                system.setBounds(CGRect(origin: actual.origin, size: check.size).rounded, of: id)
                 continue
             }
             rechecks[id] = nil
@@ -186,7 +188,8 @@ public final class Engine {
             let grew = actual.width > most.width + 8 || actual.height > most.height + 8
             if shrank { minimums[id] = nil }
             if grew { maximums[id] = nil }
-            if !shrank, !grew { rechecked.insert(id) }
+            // Bounded, because a window that ties its height to its width could otherwise change its answer forever.
+            doubts[id] = shrank || grew ? (doubts[id] ?? 0) + 1 : Engine.maxDoubts
         }
     }
 
@@ -456,6 +459,8 @@ public final class Engine {
         magnet.letGo()
         frameAtPress = frame
         slotAtPress = arrangement?.leaf(of: id).flatMap { leafRects[$0] } ?? b
+        let own = placed(id, in: slotAtPress)
+        roomAtPress = CGSize(width: slotAtPress.width - own.width, height: slotAtPress.height - own.height)
         if contains(id) { focused = id } else { noteFixedSize(id) }
         drag = .window(id, start: b, grab: p, moving: false)
     }
@@ -610,20 +615,31 @@ public final class Engine {
                 let overlaps = edge.axis == .horizontal ? $0.parent.minY <= slot.midY && slot.midY <= $0.parent.maxY : $0.parent.minX <= slot.midX && slot.midX <= $0.parent.maxX
                 return overlaps && abs(touches - slot.side(edge)) < 1.5
             }
+            let horizontal = edge.axis == .horizontal
+            let outward: CGFloat = edge.isLeading ? -1 : 1
+            var side = b.side(edge)
+            if (horizontal ? roomAtPress.width : roomAtPress.height) > 1.5 {
+                // It was centred with room around it, so only what no longer fits pushes the edge out.
+                let excess = horizontal ? b.width - slotAtPress.width : b.height - slotAtPress.height
+                side = slotAtPress.side(edge) + max(0, excess) * outward
+            }
             if let bar {
-                let horizontal = edge.axis == .horizontal
                 let start = horizontal ? bar.parent.minX : bar.parent.minY
                 let length = (horizontal ? bar.parent.width : bar.parent.height) - Metrics.gap
-                let first = b.side(edge) - start - (edge == .left || edge == .top ? Metrics.gap : 0)
+                let first = side - start - (edge.isLeading ? Metrics.gap : 0)
                 arrangement = arrangement?.with { $0.settingRatio(first / max(1, length), at: bar.path[...]) }
             } else {
-                let outward: CGFloat = edge == .left || edge == .top ? -1 : 1
-                // Count only what goes past the slot, not the free room a centred window had around it.
-                let wasCentred = abs(start.side(edge) - slotAtPress.side(edge)) > 1.5
-                let past = (b.side(edge) - slotAtPress.side(edge)) * outward
-                let side = wasCentred ? max(0, past) : past
+                let past = (side - slotAtPress.side(edge)) * outward
                 let now = (frame.side(edge) - frameAtPress.side(edge)) * outward
-                frame = frame.extended(edge, by: side - now)
+                let bars = dividers.filter { $0.axis == edge.axis }.sorted { $0.path.count < $1.path.count }
+                frame = frame.extended(edge, by: past - now)
+                // Hold the gaps still, so the pulled window takes the whole change and its neighbours none.
+                for old in bars {
+                    guard let parent = dividers.first(where: { $0.path == old.path })?.parent else { continue }
+                    let from = horizontal ? old.rect.minX - parent.minX : old.rect.minY - parent.minY
+                    let length = (horizontal ? parent.width : parent.height) - Metrics.gap
+                    arrangement = arrangement?.with { $0.settingRatio(from / max(1, length), at: old.path[...]) }
+                }
             }
         }
         tiles[id]?.snap(to: b)
@@ -655,7 +671,7 @@ public final class Engine {
                 if tooShort { m.height = actual.height }
                 maximums[id] = m
             }
-            if tooWide || tooTall || tooNarrow || tooShort, !rechecked.contains(id) { rechecks[id] = (clock + 2, false) }
+            if tooWide || tooTall || tooNarrow || tooShort, doubts[id] ?? 0 < Engine.maxDoubts { rechecks[id] = (clock + 2, false, wanted.size) }
         }
         // Ask again a few times, then accept what the app chose.
         return waited < 1 && Int(waited * 6) != Int((waited - dt) * 6)
@@ -776,7 +792,10 @@ public final class Engine {
                     minimums[id] = actual.size; maximums[id] = actual.size
                     frame = grown(frame, for: arrangement)
                 }
-                if rechecks[id]?.asked == true { continue }
+                if rechecks[id]?.asked == true {
+                    if tiles[id]!.isSettled { continue }
+                    rechecks[id]!.due = clock + 2; rechecks[id]!.asked = false
+                }
                 if !tiles[id]!.isSettled || !magnet.isSettled { refusal[id] = nil; system.setBounds(now, of: id) }
                 else if learnMinimum(id, wanted: now, actual: actual, dt: dt) { system.setBounds(now, of: id) }
             }
